@@ -267,7 +267,8 @@ namespace GUO.Game.UI.Gumps
                     }
                     else
                     {
-                        VoiceManager.DesignVoice((int)_serial, _mobName, _mobBody, "mobile");
+                        VoiceManager.DesignVoice((int)_serial, _mobName, _mobBody,
+                            VoiceManager.SexKind(_mobBody) is { Length: > 0 } sex ? sex : "mobile");
                         _designSerial = _serial;
                         Say($"Designing a voice for {_mobName} (slow)...");
                     }

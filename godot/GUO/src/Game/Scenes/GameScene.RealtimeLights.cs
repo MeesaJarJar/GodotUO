@@ -26,6 +26,10 @@ namespace GUO.Game.Scenes
         private RealtimeLightTarget _rtTarget;
         private RealtimeLightField.Source[] _rtSources;
         private int _rtSourceCount;
+        private readonly Dictionary<uint, float> _lightFade = new();
+        private readonly Dictionary<uint, int> _lightFadeMissing = new();
+        private readonly HashSet<uint> _lightFadeSeen = new();
+        private readonly HashSet<uint> _lightFadeSeenLast = new();
         private readonly List<(float key, GameObject obj)> _rtSprites = new();
         private long _rtLogAt;
         private int _rtRoofs, _rtAbove, _rtDarkQuads, _rtWallFaces;
@@ -70,6 +74,15 @@ namespace GUO.Game.Scenes
 #endif
                 return;
             } // PORT DEVIATION (GUO): ADR-0048 same offers.
+            // Dedupe: the chunk scan and a drawn object can offer the same light.
+            long sourceKey = obj is Entity keyed
+                ? keyed.Serial
+                : ((long)obj.X << 40) ^ ((long)obj.Y << 24) ^ ((long)(obj.Z + 128) << 8) ^ obj.Graphic;
+            if (!_rtKeys.Add(sourceKey))
+            {
+                return;
+            }
+
             _rtSources ??= new RealtimeLightField.Source[RtSourceCapacity];
             if (_rtSourceCount >= LightsLoader.MAX_LIGHTS_DATA_INDEX_COUNT) {
 #if DEBUG
@@ -91,6 +104,16 @@ namespace GUO.Game.Scenes
             Godot.Color color = p.Color ?? RealtimeLightColor(light.Color, light.IsHue);
             LightCurve curve = p.Curve ?? LightCurve.B;
             float energy = p.Energy > 0f ? p.Energy : RealtimeLightField.Energy;
+            // PORT DEVIATION (GUO): fade in over ~1s when a light first comes
+            // into view, so it does not flash on at full brightness.
+            uint fadeKey = obj is Entity ent ? ent.Serial : 0u;
+            if (fadeKey == 0u) fadeKey = (uint)(obj.X * 100000 + obj.Y * 100 + obj.Z + 1000000);
+            _lightFadeSeen.Add(fadeKey);
+            float fade = _lightFade.TryGetValue(fadeKey, out var f) ? f : 0f;
+            fade = MathF.Min(1f, fade + (float)Time.Delta);
+            _lightFade[fadeKey] = fade;
+            _lightFadeMissing.Remove(fadeKey);
+            energy *= fade;
             float[] custom = curve == LightCurve.Custom ? profiles.CustomCurve(p.CustomCurve) : null;
             // Invert the world's isometric projection of the walking offset.
             // The visibility grid stays tile based; radial falloff follows the
@@ -107,6 +130,20 @@ namespace GUO.Game.Scenes
         /// <summary>Classic clears its target; the mode's texture is the override.</summary>
         private bool PrepareRealtimeLightTarget(UltimaBatcher2D batcher, RenderTargets renderTargets)
         {
+            // PORT DEVIATION (GUO): age out fade entries for lights that left view.
+            var toRemove = new List<uint>();
+            foreach (var key in _lightFade.Keys)
+            {
+                if (_lightFadeSeenLast.Contains(key)) continue;
+                int miss = _lightFadeMissing.TryGetValue(key, out var m) ? m + 1 : 1;
+                if (miss > 30) toRemove.Add(key);
+                else _lightFadeMissing[key] = miss;
+            }
+            foreach (var k in toRemove) { _lightFade.Remove(k); _lightFadeMissing.Remove(k); }
+            _lightFadeSeenLast.Clear();
+            foreach (var k in _lightFadeSeen) _lightFadeSeenLast.Add(k);
+            _lightFadeSeen.Clear();
+
             if (!SpellLighting.Enabled(ProfileManager.CurrentProfile)) RealtimeLightEffects.ClearSpells();
             else RealtimeLightEffects.LimitSpells(SpellLighting.Budget(ProfileManager.CurrentProfile));
             if (!UseRealtimeLights)
@@ -127,6 +164,7 @@ namespace GUO.Game.Scenes
             _rtTarget = null;
             _rtField = null;
             _rtSourceCount = 0;
+            _rtKeys.Clear();
             RealtimeLightTexture = null;
             if (renderTargets != null) renderTargets.LightOverride = null;
         }
@@ -145,6 +183,7 @@ namespace GUO.Game.Scenes
                 renderTargets.LightOverride = null;
                 RealtimeLightTexture = null;
                 _rtSourceCount = 0;
+            _rtKeys.Clear();
                 _lightCount = 0;
                 return;
             }
@@ -208,6 +247,7 @@ namespace GUO.Game.Scenes
             finally
             {
                 _rtSourceCount = 0;
+            _rtKeys.Clear();
                 _lightCount = 0;
             }
         }
@@ -331,6 +371,23 @@ namespace GUO.Game.Scenes
                 {
                     int tx = chunk.X * 8 + x, ty = chunk.Y * 8 + y;
                     sbyte groundZ = 0;
+                    // PORT DEVIATION (GUO): a window is an opening. The wall
+                    // pieces around it would otherwise block the light line, so
+                    // a candle outside could not light the interior. Treat a
+                    // window tile as see-through for the reach grid.
+                    bool windowTile = false;
+                    for (GameObject probe = chunk.Tiles[x, y]; probe != null; probe = probe.TNext)
+                    {
+                        if (probe is Static or Multi && probe.Graphic < statics.Length)
+                        {
+                            ref StaticTiles pd = ref statics[probe.Graphic];
+                            if (pd.IsDoor || LightOpenings.IsLightWindow(pd.IsWindow, pd.Name))
+                            {
+                                windowTile = true;
+                                break;
+                            }
+                        }
+                    }
                     for (GameObject obj = chunk.Tiles[x, y]; obj != null; obj = obj.TNext)
                     {
                         switch (obj)
@@ -353,7 +410,8 @@ namespace GUO.Game.Scenes
                                     // and shades what is under it, as a roof does.
                                     _rtField.SetRoof(tx, ty, obj.Z, roofFlag: false);
                                 }
-                                if (RealtimeLightField.Blocks(data.IsWall, data.IsImpassable, data.IsDoor, data.IsWindow, data.Height))
+                                if (!windowTile && RealtimeLightField.Blocks(data.IsWall, data.IsImpassable, data.IsDoor,
+                                        LightOpenings.IsLightWindow(data.IsWindow, data.Name), data.Height))
                                 {
                                     // A wall stands on a line of its tile, read from
                                     // its art; light reaches each side of it, not

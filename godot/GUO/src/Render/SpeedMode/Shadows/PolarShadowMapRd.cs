@@ -18,7 +18,7 @@ internal sealed class PolarShadowMapRd : IDisposable
     private byte[] _gridSnapshot=Array.Empty<byte>();
     private bool _uploaded;
     private bool _disposed;
-    private readonly N4[] _lampData = new N4[64];
+    private readonly N4[] _lampData = new N4[128];
     public Texture2Drd Texture { get; } = new();
     public Rid Atlas => _atlas;
     public string Failure { get; private set; }
@@ -32,7 +32,7 @@ internal sealed class PolarShadowMapRd : IDisposable
         if (_disposed || Failure!=null || lamps.Length==0) return false;
         try
         {
-            if (lamps.Length>10) throw new ArgumentOutOfRangeException(nameof(lamps));
+            if (lamps.Length>128) throw new ArgumentOutOfRangeException(nameof(lamps));
             _rd ??= device ?? throw new NotSupportedException("Wall shadows require the Depth World RenderingDevice.");
             if (_rd!=device) throw new InvalidOperationException("Wall shadow device changed.");
             Ensure(grid);
@@ -96,8 +96,8 @@ internal sealed class PolarShadowMapRd : IDisposable
             if (!string.IsNullOrEmpty(spirv.CompileErrorCompute)) throw new InvalidOperationException(spirv.CompileErrorCompute);
             _shader=_rd.ShaderCreateFromSpirV(spirv,"guo_wall_polar_compute"); Require(_shader);
             _pipeline=_rd.ComputePipelineCreate(_shader); Require(_pipeline);
-            _atlas=CreateTexture(256,64,1,RD.DataFormat.R16G16Sfloat,usage); Require(_atlas);
-            _lamps=_rd.StorageBufferCreate(64*16); Require(_lamps);
+            _atlas=CreateTexture(256,128,1,RD.DataFormat.R16G16Sfloat,usage); Require(_atlas);
+            _lamps=_rd.StorageBufferCreate(128*16); Require(_lamps);
         }
         if (_width==grid.Width && _height==grid.Height && _set.IsValid) return;
         Free(ref _set); Free(ref _grid);

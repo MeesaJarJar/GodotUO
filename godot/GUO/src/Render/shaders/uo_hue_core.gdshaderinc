@@ -68,6 +68,14 @@ uniform float brightlight = 0.0;
 uniform float circle_of_transparency_radius = 0.0;
 uniform vec2 circle_of_transparency_center = vec2(0.0, 0.0);
 
+// PORT DEVIATION (GUO): pointer light + gump relief. Only the UI pass sets
+// ui_gump_pass, so world sprites keep their existing lighting.
+uniform vec2 ui_cursor = vec2(-100000.0, -100000.0);
+uniform float ui_cursor_strength = 0.0;
+uniform float ui_cursor_radius = 260.0;
+uniform float gump_relief = 0.0;
+uniform float ui_gump_pass = 0.0;
+
 varying vec4 packed_hue;
 
 // PORT DEVIATION (GUO): water render modes, ADR-0037. Inert under Classic.
@@ -117,6 +125,28 @@ vec3 get_colored_light(float shader_index, float gray) {
 // Returns what upstream's pixel shader returns: `color * alpha`, which is a
 // PREMULTIPLIED colour. Both callers must blend it as such -- upstream runs
 // under XNA's BlendState.AlphaBlend, which is (One, InverseSourceAlpha).
+// PORT DEVIATION (GUO): gump relief. The slope comes from the art's own
+// luminance gradient, lit by the pointer. ui_gump_pass is only set for the UI
+// pass, so world sprites are untouched.
+vec3 uo_gump_relief(vec3 rgb, vec2 tex_uv, sampler2D tex, vec2 screen_uv, vec2 screen_pixel_size) {
+	if (ui_gump_pass < 0.5 || ui_cursor_strength < 0.001 || gump_relief < 0.001) {
+		return rgb;
+	}
+	vec2 texel = 1.0 / vec2(textureSize(tex, 0));
+	float lr = dot(texture(tex, tex_uv + vec2(texel.x, 0.0)).rgb, vec3(0.299, 0.587, 0.114))
+		- dot(texture(tex, tex_uv - vec2(texel.x, 0.0)).rgb, vec3(0.299, 0.587, 0.114));
+	float ld = dot(texture(tex, tex_uv + vec2(0.0, texel.y)).rgb, vec3(0.299, 0.587, 0.114))
+		- dot(texture(tex, tex_uv - vec2(0.0, texel.y)).rgb, vec3(0.299, 0.587, 0.114));
+	vec3 n = normalize(vec3(-lr * 6.0, -ld * 6.0, 1.0));
+	vec2 pixel = screen_uv * (1.0 / screen_pixel_size);
+	vec2 to_cursor = ui_cursor - pixel;
+	float fall = clamp(1.0 - length(to_cursor) / ui_cursor_radius, 0.0, 1.0);
+	fall *= fall;
+	float lit = max(0.0, dot(n.xy, normalize(to_cursor + vec2(0.0001))));
+	float shade = 1.0 + lit * fall * ui_cursor_strength * gump_relief * 0.9;
+	return clamp(rgb * shade, 0.0, 1.0);
+}
+
 vec4 uo_shade(vec4 color, vec2 screen_uv, vec2 screen_pixel_size) {
 	if (color.a == 0.0) {
 		discard;

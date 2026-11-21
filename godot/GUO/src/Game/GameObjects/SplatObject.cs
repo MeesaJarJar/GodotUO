@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
+using System;
 using Godot;
 using GUO.Compat;
 using GUO.Renderer;
@@ -228,9 +229,19 @@ namespace GUO.Game.GameObjects
 
         private float _bakedX = float.NaN, _bakedY = float.NaN;
         private float _bakedScale = float.NaN, _bakedYaw = float.NaN;
+        private float _bakedSizeMult = float.NaN, _bakedMinAlpha = float.NaN;
         private int _bakedLevel = -1;
         private float[] _basePos;
         private int _baseQuads;
+
+        /// <summary>Force the next <see cref="Draw"/> to re-bake (call after
+        /// changing <see cref="SplatPlacement.OffsetX"/>/<see cref="SplatPlacement.OffsetY"/>).</summary>
+        public void InvalidateBake() => _bakedLevel = -1;
+
+        /// <summary>Client-generated (MoGe) placement: raw single LOD chain,
+        /// never LOD-decimated.</summary>
+        public static bool IsMogeRaw(SplatPlacement pl)
+            => pl != null && !string.IsNullOrEmpty(pl.Name) && pl.Name.StartsWith("moge:", StringComparison.Ordinal);
 
         public SplatObject(World world, SplatPlacement placement) : base(world)
         {
@@ -253,6 +264,11 @@ namespace GUO.Game.GameObjects
                 return false;
             }
 
+            // Blob size fattens each gaussian's radii in place (positions
+            // stay on the base scale so the cloud keeps its shape).
+            float radiiBoost = Placement.SizeMult > 0f ? Placement.SizeMult : 1f;
+            float minAlpha = Placement.MinAlpha;
+            if (minAlpha < 0f) minAlpha = 0f; else if (minAlpha > 1f) minAlpha = 1f;
             float s = Placement.Scale;
             int level = FullDetail && Placement.Chain.Count > 0
                 ? 0
@@ -264,19 +280,31 @@ namespace GUO.Game.GameObjects
 
             // Baked around the model origin; the placement offset rides the
             // mesh transform (like every mesh under the view transform).
-            // Rebuilt only on level, scale or yaw change: a full 64800-splat
-            // build every camera step hitched the game on CPU + uploads.
-            // Walking past a splat now costs one draw call, no rebuild.
+            // Rebuilt only on level, scale, size-mult, min-alpha or yaw
+            // change: a full 64800-splat build every camera step hitched the
+            // game on CPU + uploads. Walking past a splat now costs one draw
+            // call, no rebuild.
             float yaw = Placement.Yaw;
-            float ox = RealScreenPosition.X, oy = RealScreenPosition.Y;
-            if (level != _bakedLevel || s != _bakedScale || yaw != _bakedYaw)
+            // Sub-tile float offset rides the mesh origin: (dx-dy)*22 X,
+            // (dx+dy)*22 Y screen px. Offset changes force a re-bake.
+            float ox = RealScreenPosition.X + (Placement.OffsetX - Placement.OffsetY) * 22f;
+            float oy = RealScreenPosition.Y + (Placement.OffsetX + Placement.OffsetY) * 22f;
+            // Opaque mode flattens the shader falloff via UVs (uvScale < 1
+            // samples near the falloff centre, so quads read solid). It is a
+            // pure function of minAlpha, so the existing bake key covers it.
+            float uvScale = minAlpha > 0f ? Math.Max(0.15f, 1f - minAlpha * 0.7f) : 1f;
+            if (level != _bakedLevel || s != _bakedScale || yaw != _bakedYaw
+                || radiiBoost != _bakedSizeMult || minAlpha != _bakedMinAlpha)
             {
                 SplatBatcher.BakeLevel(Placement.Chain.Levels[level], s, yaw, DrawZoom,
-                    out float[] pos, out Godot.Color[] colors, out Godot.Vector2[] uvs, out int quads);
+                    out float[] pos, out Godot.Color[] colors, out Godot.Vector2[] uvs, out int quads,
+                    radiiBoost, minAlpha, uvScale);
                 SplatBatcher.UploadBaked(Mesh, pos, colors, uvs, quads, ox, oy);
                 _bakedLevel = level;
                 _bakedScale = s;
                 _bakedYaw = yaw;
+                _bakedSizeMult = radiiBoost;
+                _bakedMinAlpha = minAlpha;
                 _basePos = pos;
                 _baseQuads = quads;
                 _bakedX = ox;

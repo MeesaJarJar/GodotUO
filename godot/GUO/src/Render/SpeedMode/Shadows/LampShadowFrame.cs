@@ -8,8 +8,8 @@ namespace GUO.Renderer.SpeedMode.Shadows;
 
 internal sealed class LampShadowFrame : IDisposable
 {
-    private readonly int[] _selected=new int[10];
-    private readonly ShadowLamp[] _lamps=new ShadowLamp[10];
+    private readonly int[] _selected=new int[128];
+    private readonly ShadowLamp[] _lamps=new ShadowLamp[128];
     private readonly PolarShadowMapRd _map=new();
     private int _count;
     private bool _disposed;

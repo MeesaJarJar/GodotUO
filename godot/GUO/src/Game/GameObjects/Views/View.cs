@@ -151,7 +151,7 @@ namespace GUO.Game.GameObjects
                 // Only pack HD textures use the user's HD filter choice.
                 // Native art stays nearest; Auto selects Point at 1:1
                 // texel display (scale == zoom), otherwise PointMipmaps.
-                if (themed == null && Client.Game.UO.Arts.TryGetHd(false, graphic, out Godot.Texture2D hdTex, out Rectangle hdUv, out _, out _))
+                if (themed == null && (Client.Game.UO.Arts.TryGetHd(false, graphic, out Godot.Texture2D hdTex, out Rectangle hdUv, out _, out _) || Client.Game.UO.Arts.TryGetSr(false, graphic, out hdTex, out hdUv, out _, out _) || Client.Game.UO.Arts.TryGetDlss(false, graphic, out hdTex, out hdUv, out _, out _)))
                 {
                     var hdPos = new Vector2(x, y);
                     var hdScale = new Vector2((float)uv.Width / hdUv.Width, (float)uv.Height / hdUv.Height);
@@ -215,6 +215,26 @@ namespace GUO.Game.GameObjects
             float depth
         )
         {
+            // PORT DEVIATION (GUO): SuperRes 4x for gumps.
+            if (Client.Game.UO.Gumps.TryGetSr(graphic, out Texture2D srTex, out Rectangle srUv, out int srNatW, out int srNatH))
+            {
+                // SR is 4x; draw at 1/4 scale into the native footprint.
+                float sx = srNatW > 0 ? (float)srNatW / srUv.Width : 0.25f;
+                float sy = srNatH > 0 ? (float)srNatH / srUv.Height : 0.25f;
+                batcher.Draw(
+                    srTex,
+                    new Vector2(x, y),
+                    srUv,
+                    hue,
+                    0f,
+                    Vector2.Zero,
+                    new Vector2(sx, sy),
+                    SpriteEffects.None,
+                    depth + 0.5f
+                );
+                return;
+            }
+
             ref readonly var gumpInfo = ref Client.Game.UO.Gumps.GetGump(graphic);
 
             if (gumpInfo.Texture != null)
@@ -276,7 +296,7 @@ namespace GUO.Game.GameObjects
             // PORT DEVIATION (GUO): Enhanced HD, same rule-7 exception as
             // DrawStatic: native footprint, 1/k scale is implicit in the
             // dest rect (native size, HD source), with the chosen HD filter.
-            if (themed == null && Client.Game.UO.Arts.TryGetHd(false, graphic, out Godot.Texture2D hdTex, out Rectangle hdUv, out _, out _))
+            if (themed == null && (Client.Game.UO.Arts.TryGetHd(false, graphic, out Godot.Texture2D hdTex, out Rectangle hdUv, out _, out _) || Client.Game.UO.Arts.TryGetSr(false, graphic, out hdTex, out hdUv, out _, out _) || Client.Game.UO.Arts.TryGetDlss(false, graphic, out hdTex, out hdUv, out _, out _)))
             {
                 batcher.Draw(
                     hdTex,
@@ -368,7 +388,7 @@ namespace GUO.Game.GameObjects
                 // PORT DEVIATION (GUO): Enhanced HD, same rule-7 exception
                 // as DrawStatic: native footprint + 1/k scale, chosen HD
                 // filter for pack pixels; native shadow keeps Nearest.
-                if (themed == null && Client.Game.UO.Arts.TryGetHd(false, graphic, out Godot.Texture2D hdTex, out Rectangle hdUv, out _, out _))
+                if (themed == null && (Client.Game.UO.Arts.TryGetHd(false, graphic, out Godot.Texture2D hdTex, out Rectangle hdUv, out _, out _) || Client.Game.UO.Arts.TryGetSr(false, graphic, out hdTex, out hdUv, out _, out _) || Client.Game.UO.Arts.TryGetDlss(false, graphic, out hdTex, out hdUv, out _, out _)))
                 {
                     var hdScale = new Vector2((float)artInfo.UV.Width / hdUv.Width, (float)artInfo.UV.Height / hdUv.Height);
                     if (shadow)

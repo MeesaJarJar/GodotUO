@@ -28,14 +28,27 @@ internal static class ZoomProbe
 
     public static async System.Threading.Tasks.Task Run(Node host)
     {
-        if (!Client.Game.UO.World.InGame)
+        // Enter the world first: the probes are invoked in the pregame scene,
+        // where Client.Game.UO does not exist yet. The touch layer swallows
+        // the clicks, so the same disable-and-scale dance the perf probe does
+        // is required here (the probe aims in client pixels).
+        bool touch = GUO.Input.Touch.TouchInput.Enabled;
+        float pointerScale = InputProbe.PointerScale;
+        try
         {
+            GUO.Input.Touch.TouchInput.Enabled = false;
+            InputProbe.PointerScale = Client.Game.DpiScale;
             await InputProbe.EnterTheWorld(host, 200);
         }
+        finally
+        {
+            InputProbe.PointerScale = pointerScale;
+            GUO.Input.Touch.TouchInput.Enabled = touch;
+        }
 
-        World world = Client.Game.UO.World;
+        World world = Client.Game.UO?.World;
 
-        if (!world.InGame)
+        if (world == null || !world.InGame)
         {
             GD.PrintErr("[GUO] zoom probe: never got into the world.");
 

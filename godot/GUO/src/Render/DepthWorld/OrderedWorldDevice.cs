@@ -108,6 +108,7 @@ internal sealed partial class OrderedWorldDevice
     private uint _residentQuadCapacity, _residentVisibleCapacity;
     internal static long ResidentBytes, ResidentDrawCalls;
     private uint _capacityBytes, _orderCapacityBytes, _stateCapacityBytes;
+    internal static long TextureSetHits, TextureSetMisses;
     private byte[] _appliedStates = Array.Empty<byte>();
     private int _appliedStateBytes;
     private bool _statesValid;
@@ -121,6 +122,7 @@ internal sealed partial class OrderedWorldDevice
     private readonly Dictionary<TextureSet, TextureSet> _resolvedTextures = new();
     private readonly HashSet<TextureSet> _usedTextureSets = new();
     private readonly List<TextureSet> _expiredTextureSets = new();
+    private readonly List<TextureSet> _expiredResidentTextureSets = new();
     private readonly List<Rid> _frameTextureSets = new();
     // RT-only scratch. RenderRT consumes it through DrawListEnd before the
     // next serialized callback; no frame ticket or GPU buffer retains the array.
@@ -453,6 +455,7 @@ internal sealed partial class OrderedWorldDevice
 
     private Rid TextureSetRT(TextureSet textures, Rid shader, Dictionary<TextureSet, Rid> cache)
     {
+        long textureSetStart = GUO.Utility.RuntimeTimings.Now();
         // false selects the raw view: palette/art bytes must not be sRGB-decoded.
         if (!_resolvedTextures.TryGetValue(textures, out var key))
         {
@@ -463,7 +466,12 @@ internal sealed partial class OrderedWorldDevice
         }
         _usedTextureSets.Add(key);
         if (cache.TryGetValue(key, out Rid existing) && _rd.UniformSetIsValid(existing))
+        {
+            TextureSetHits++;
+            GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.TextureSetRT, textureSetStart);
             return existing;
+        }
+        TextureSetMisses++;
         // An invalid existing set may already have been destroyed with its dependency.
         using var a0 = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 0 }, key.Art0);
         using var a1 = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 1 }, key.Art1);
@@ -475,6 +483,7 @@ internal sealed partial class OrderedWorldDevice
         Rid set = _rd.UniformSetCreate(uniforms, shader, 1);
         Require(set, "texture set");
         cache[key] = set;
+        GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.TextureSetRT, textureSetStart);
         return set;
     }
 
@@ -525,7 +534,9 @@ internal sealed partial class OrderedWorldDevice
         {
             for (int i = 0; i < resident.Draws.Count; i++)
                 residentSets[i] = TextureSetRT(resident.Draws[i].Textures, _residentShader, _residentTextureSets);
+            long residentUploadStart = GUO.Utility.RuntimeTimings.Now();
             UploadResidentChunksRT(resident);
+            GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.ResidentUpload, residentUploadStart);
         }
         if (!occurrences.IsEmpty)
         {
@@ -553,6 +564,7 @@ internal sealed partial class OrderedWorldDevice
             // CUO order: resident land, loose land, resident statics, remaining categories.
             // Depth resolves overlap; LessEqual ties retain the later submission.
             Span<Push> push = stackalloc Push[1];
+            long residentDrawsStart = GUO.Utility.RuntimeTimings.Now();
             for (int phase = 0; phase < 4; phase++)
             {
             if ((phase == 0 || phase == 2) && resident != null && resident.Draws.Count != 0)
@@ -597,6 +609,7 @@ internal sealed partial class OrderedWorldDevice
                 }
             }
             }
+            GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.ResidentDraws, residentDrawsStart);
         }
         finally { _rd.DrawListEnd(); }
         // Uniform cache bounded to this frame's borrowed textures.
@@ -609,11 +622,20 @@ internal sealed partial class OrderedWorldDevice
             if (_rd.UniformSetIsValid(set)) _rd.FreeRid(set);
             _textureSets.Remove(key);
         }
-        if (_residentTextureSets.Count > 512)
+        // PORT DEVIATION (GUO): the resident cache had no usage-based eviction and
+        // instead dumped every set once the working set passed 512 -- which is
+        // exactly the case in dense scenes (thousands of distinct resident art
+        // packs), so every frame re-created the entire cache (~1100 uniform sets,
+        // ~13 ms, ~2 MB of churn). Resident sets now age out the same way the
+        // ordinary cache does: recreated on miss, freed when unused for a frame.
+        _expiredResidentTextureSets.Clear();
+        foreach (var entry in _residentTextureSets)
+            if (!_usedTextureSets.Contains(entry.Key)) _expiredResidentTextureSets.Add(entry.Key);
+        foreach (var key in _expiredResidentTextureSets)
         {
-            foreach (Rid set in _residentTextureSets.Values)
-                if (_rd.UniformSetIsValid(set)) _rd.FreeRid(set);
-            _residentTextureSets.Clear();
+            Rid set = _residentTextureSets[key];
+            if (_rd.UniformSetIsValid(set)) _rd.FreeRid(set);
+            _residentTextureSets.Remove(key);
         }
         // Main RD submission is owned by Godot: do not call Submit(), Sync() or GetData().
     }

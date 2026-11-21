@@ -27,6 +27,7 @@ internal partial class GameScene
             return; // no tile walk, textures or batch submissions when disabled
         }
         if (!_world.InGame || _world.Player.IsDead) return;
+        using var ambientTiming = new PerfStages.Scope(PerfStages.Stage.AmbientParticles);
         _ambientParticles ??= new AmbientParticles();
         _ambientParticles.Begin(profile, Time.Ticks / 1000.0);
         ref var statics = ref Client.Game.UO.FileManager.TileData.StaticData;

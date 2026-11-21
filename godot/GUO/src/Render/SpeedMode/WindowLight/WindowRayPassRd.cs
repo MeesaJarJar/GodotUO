@@ -27,7 +27,7 @@ internal sealed class WindowRayPassRd : IDisposable
     // cleared to ambient; this pass loads and adds to it. Nothing is created for
     // zero patches. origin restores the per-frame-relative surface buffer XY.
     public bool Draw(RD device,Rid framebuffer,Rid surface,Rid sun,N2 origin,int width,int height,
-        ReadOnlySpan<WindowRayPatch> patches)
+        ReadOnlySpan<WindowRayPatch> patches,float shaftStrength=1f,float shaftLength=1f,float shaftDecay=1f)
     {
         if (patches.IsEmpty) return true;
 #if DEBUG
@@ -76,8 +76,8 @@ internal sealed class WindowRayPassRd : IDisposable
                 _rd.DrawListBindRenderPipeline(list,_pipeline);
                 _rd.DrawListBindUniformSet(list,_set,0);
                 _rd.DrawListBindUniformSet(list,_surfaceSet,1);
-                Span<float> push = stackalloc float[] { width,height,origin.X,origin.Y };
-                _rd.DrawListSetPushConstant(list,MemoryMarshal.AsBytes(push),16);
+                Span<float> push = stackalloc float[] { width,height,origin.X,origin.Y,shaftStrength,shaftLength,shaftDecay,0 };
+                _rd.DrawListSetPushConstant(list,MemoryMarshal.AsBytes(push),32);
                 _rd.DrawListDraw(list,false,(uint)patches.Length,6);
             }
             finally { _rd.DrawListEnd(); }
@@ -141,7 +141,7 @@ internal sealed class WindowRayPassRd : IDisposable
         struct Patch { vec4 origin; vec4 basis; vec4 opening; vec4 screen; vec4 colour; vec4 rows[4]; };
         struct Ray { Patch window; vec4 source; };
         layout(set=0,binding=0,std430) readonly buffer Patches { Ray rays[]; };
-        layout(push_constant,std430) uniform Frame { vec4 screen_origin; } pc;
+        layout(push_constant,std430) uniform Frame { vec4 screen_origin; vec4 shaft; } pc;
         """;
     private const string VertexGlsl = "#version 450\n"+CommonGlsl+"""
         layout(location=0) flat out uint patch_index;
@@ -187,9 +187,15 @@ internal sealed class WindowRayPassRd : IDisposable
             if(texelFetch(sun_mask,ivec2(gl_FragCoord.xy),0).r>0.08) discard;
             int panes=max(1,int(p.rows[0].x));
             float centre=1.0-abs(fract(uv.x*float(panes))*2.0-1.0);
-            float shaft=pow(max(0.0,centre),4.0)*smoothstep(0.0,0.12,uv.y)*pow(1.0-uv.y,2.0);
+            // PORT DEVIATION (GUO): length stretches the falloff, decay sharpens
+            // it, strength scales the emitted light. 100% length/decay and 100%
+            // strength reproduce the previous fixed shaft exactly.
+            float lengthScale=max(0.05,pc.shaft.y);
+            float decay=max(0.1,pc.shaft.z);
+            float shaftPos=clamp(uv.y/lengthScale,0.0,1.0);
+            float shaft=pow(max(0.0,centre),4.0)*smoothstep(0.0,0.12*lengthScale,uv.y)*pow(1.0-shaftPos,2.0*decay);
             // At most 16 records * .04 per channel; no temporal accumulation.
-            light=vec4(clamp(p.colour.rgb,vec3(0),vec3(1))*p.origin.w*0.04*shaft,0);
+            light=vec4(clamp(p.colour.rgb,vec3(0),vec3(1))*p.origin.w*0.04*pc.shaft.x*shaft,0);
 
         }
         """;

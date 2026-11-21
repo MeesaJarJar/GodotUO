@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using GUO.Configuration;
 using GUO.Game.GameObjects;
 using GUO.Game.Map;
@@ -23,6 +24,19 @@ internal partial class GameScene
     private static readonly bool VerifyChunkReuse = Environment.GetEnvironmentVariable("GUO_DW_REUSE_VERIFY") == "1";
     internal static long ChunksReused, ChunkReuseMismatches;
     internal static long ChunkWalkRecords, ChunkZScanObjects;
+
+    // PORT DEVIATION (GUO): -profile split of the Gather stage's per-chunk
+    // work. One clock read per measured block, and only while the profile gump
+    // measures; nothing here allocates.
+    private static long SplitAt() => PerfStages.Enabled ? Stopwatch.GetTimestamp() : 0;
+
+    private static void SplitAdd(long at, ref double ms)
+    {
+        if (at != 0) ms += Stopwatch.GetElapsedTime(at).TotalMilliseconds;
+    }
+
+    private static double SplitElapsed(long at) =>
+        at == 0 ? 0 : Stopwatch.GetElapsedTime(at).TotalMilliseconds;
 
     internal readonly struct ReuseKey
     {
@@ -69,7 +83,10 @@ internal partial class GameScene
     private bool _recordChunkWalk;
     private int _walkTile;
     private List<(int Tile, GameObject Light)> _walkLights;
-    internal static long TilesReused;
+    internal static long TilesReused, TileChainsSkipped;
+    // Tiles TileOffScreen skipped in a walk that was refreshing screen
+    // positions: their objects are still placed for an older view.
+    private ulong _walkSkippedTiles;
 
     private ReuseKey CurrentReuseKey(in GatherInputs inputs) => new ReuseKey(_maxZ, 0, _maxGroundZ, _noDrawRoofs, ProfileManager.CurrentProfile.HideVegetation, inputs);
 
@@ -139,7 +156,15 @@ internal partial class GameScene
 
     private void WalkChunkTiles(Chunk chunk, bool useHandles, in GatherInputs inputs, ulong? walkMask)
     {
+        // PORT DEVIATION (GUO): -profile split of Gather. `walk` is the whole
+        // tile walk; AddTileToRenderList's position refreshes are timed
+        // separately, so walk minus those is the rest of the loop body plus the
+        // tile tests. Two timestamps per walked chunk, not per object, and only
+        // while the profile gump measures.
+        long walkAt = PerfStages.Enabled ? Stopwatch.GetTimestamp() : 0;
         bool chunkForce = _forcePositions;
+        int x0 = chunk.X << 3, y0 = chunk.Y << 3;
+        _walkSkippedTiles = 0;
         for (var x = 0; x < 8; x++)
         {
             for (var y = 0; y < 8; y++)
@@ -150,16 +175,57 @@ internal partial class GameScene
                 if (firstObj == null || firstObj.IsDestroyed)
                     continue;
 
-                _walkDynamic = false;
                 _walkTile = (x << 3) | y;
                 ulong bit = 1UL << _walkTile;
-                _forcePositions = chunkForce || (chunk.Walk.StaleTiles & bit) != 0;
+                bool force = chunkForce || (chunk.Walk.StaleTiles & bit) != 0;
+                // PORT DEVIATION (GUO): perf, review item B at tile level. The
+                // chunk test above skips a whole chunk whose anchors cannot
+                // reach the screen; this is the same test for one tile, with
+                // the same pixel window and the same Z envelope, so it can only
+                // reject a tile whose chain AddTileToRenderList would break on
+                // at its first object's screen X. It is treated as walked
+                // nothing: no DynamicMask bit, no lights, no culled vertices.
+                // Gated like the chunk test so PerfProbe's parity toggle still
+                // measures upstream's unskipped walk.
+                if (RenderLists.SkipOffScreenChunks && TileOffScreen(x0 + x, y0 + y))
+                {
+                    TileChainsSkipped++;
+                    chunk.Walk.StaleTiles &= ~bit;
+                    if (force || UpdateDrawPosition)
+                    {
+                        // The walk was refreshing positions and this tile did
+                        // not get them; the next visit that can draw it must.
+                        chunk.Walk.StaleTiles |= bit;
+                        _walkSkippedTiles |= bit;
+                    }
+                    continue;
+                }
+
+                _walkDynamic = false;
+                _forcePositions = force;
                 chunk.Walk.StaleTiles &= ~bit;
                 AddTileToRenderList(firstObj, useHandles, 150, chunk, inputs);
                 // A tile with anything but meshed land and statics is walked every frame.
                 if (_recordChunkWalk && _walkDynamic) chunk.Walk.WalkedDynamic |= 1UL << _walkTile;
             }
         }
+        if (walkAt != 0) GatherWalkMs += Stopwatch.GetElapsedTime(walkAt).TotalMilliseconds; // PORT DEVIATION (GUO): -profile split
+    }
+
+    /// <summary>
+    /// PORT DEVIATION (GUO): perf, review item B. True when no object of tile
+    /// (tx, ty) can pass the walk's screen tests: its anchor X is fixed by the
+    /// tile and its anchor Y spans only the Z range objects can have, so both
+    /// are outside [_minPixel, _maxPixel]. Same bounds and Z envelope as
+    /// <see cref="ChunkOffScreen"/>.
+    /// </summary>
+    private bool TileOffScreen(int tx, int ty)
+    {
+        int sx = (tx - ty) * 22 - _offset.X - 22;
+        int syMin = (tx + ty) * 22 - (sbyte.MaxValue << 2) - _offset.Y - 22;
+        int syMax = (tx + ty) * 22 - (sbyte.MinValue << 2) - _offset.Y - 22;
+
+        return sx < _minPixel.X || sx > _maxPixel.X || syMax < _minPixel.Y || syMin > _maxPixel.Y;
     }
 
     /// <summary>Partial walk: the tiles about to be walked lose their meshed visibility, as a reset would clear it.</summary>
@@ -230,11 +296,15 @@ internal partial class GameScene
             walk.Offset = _offset;
             walk.MinPixel = _minPixel;
             walk.MaxPixel = _maxPixel;
+            // PORT DEVIATION (GUO): -profile, WidenZ's share of EndChunkWalk.
+            long zAt = SplitAt();
             WidenZ(chunk, walk, walkMask);
+            SplitAdd(zAt, ref GatherZScanMs);
             walk.FullyInside = ChunkFullyInside(chunk.X, chunk.Y, walk.ZMin, walk.ZMax);
         }
-        // A whole walk refreshed every position it had to (see WalkChunkTiles).
-        if (walkMask == null) walk.StaleTiles = 0;
+        // A whole walk refreshed every position it had to (see WalkChunkTiles),
+        // except the tiles the tile pre-test skipped while refreshing.
+        if (walkMask == null) walk.StaleTiles = _walkSkippedTiles;
         chunk.DirtyTiles = 0;
         _walkLights = null;
     }
@@ -255,6 +325,7 @@ internal partial class GameScene
         }
         if (UpdateDrawPosition) chunk.ScreenPositionsStale = true;
         RenderLists.ChunksSkipped++;
+        GatherChunksSkipCleared++; // PORT DEVIATION (GUO): -profile split of Gather
         return true;
     }
 

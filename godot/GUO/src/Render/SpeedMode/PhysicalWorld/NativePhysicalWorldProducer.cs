@@ -328,7 +328,7 @@ internal static class NativePhysicalWorldProducer
                 if (!art.FullFloor(tile.Height)) { Unknown(source, PhysicalUnknownReason.UnsupportedStructure); return; }
                 Quad(new(source.X, source.Y, z), new(source.X + 1, source.Y, z),
                     new(source.X + 1, source.Y + 1, z), new(source.X, source.Y + 1, z),
-                    source.Owner, PhysicalMaterial.OpaqueStructure, PhysicalProvenance.NativeFloor, source.Graphic);
+                    source.Owner, PhysicalMaterial.Floor, PhysicalProvenance.NativeFloor, source.Graphic);
                 return;
             }
             Unknown(source, PhysicalUnknownReason.UnsupportedStructure);

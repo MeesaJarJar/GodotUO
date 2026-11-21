@@ -31,6 +31,12 @@
     <EmbeddedResource Include="src/Render/DepthWorld/*.glsl.txt" LogicalName="depthworld/%(Filename)%(Extension)" />
   </ItemGroup>
 
+  <!-- SuperRes 4x (ESRGAN realesr-general-x4v3) runtime upscaler. Downloads a
+       ~5MB ONNX on first use; gated by Profile.JarJarSuperRes (off by default). -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.18.0" />
+  </ItemGroup>
+
   <!-- Labs mirror TOOLS: explicit opt-in, Debug only, never an export. -->
   <PropertyGroup Condition="'$(GuoLabs)' == 'true' and '$(Configuration)' == 'Debug'">
     <DefineConstants>$(DefineConstants);GUO_LABS</DefineConstants>

@@ -18,6 +18,13 @@ internal sealed class UoPlusOptionsGump : Gump
     private readonly bool _lighting, _weather, _worldSection;
     private Checkbox _speedMode; // PORT DEVIATION (GUO): ADR-0048
     private HSliderBar _speedNightFloor,_speedSoften;
+    // PORT DEVIATION (GUO): light shaping (range/brightness, sun/moon).
+    private HSliderBar _speedLightRange,_speedLightBrightness,_speedAmbientBrightness,_speedLightEnergy;
+    // PORT DEVIATION (GUO): parallel Atmosphere layer.
+    private Checkbox _atmoEnabled,_atmoShafts;
+    private HSliderBar _atmoMoteDensity,_atmoMoteLightCatch,_atmoMoteSize,_atmoMoteSizeMax,_atmoMoteDrift,_atmoParticleCap;
+    private Combobox _atmoFogLayers;
+    private HSliderBar _atmoFogDensity,_atmoFogDistance,_atmoMistDensity,_atmoMistHeight,_atmoShaftStrength,_atmoShaftLength,_atmoShaftDecay,_atmoWind;
     private Checkbox _realtimeLights;
 #if GUO_LABS
     private Checkbox _localClock;
@@ -26,6 +33,12 @@ internal sealed class UoPlusOptionsGump : Gump
     // PORT DEVIATION (GUO): ADR-0048; staged shadow/window children.
     private Combobox _speedLampShadows;
     private Checkbox _speedSunShadows,_speedWindowLight;
+    // PORT DEVIATION (GUO): normal-facing and ambient occlusion (speed mode).
+    private Checkbox _speedNormalMaps,_speedAo,_cursorLight;
+    private Checkbox _sunAngleOverride;
+    private HSliderBar _sunAzimuth,_sunAltitude,_lightShafts;    private HSliderBar _speedShadowSoftness;
+    private HSliderBar _speedSpecular,_speedGloss,_speedFloorNormals,_speedArtBump,_gumpRelief;
+    private Label _normalStatus;
     // PORT DEVIATION (GUO): ADR-0048 weather sub-options.
     private Checkbox _speedWeather,_speedReflections,_speedFog;
     private HSliderBar _speedHaze,_speedWind;
@@ -95,6 +108,79 @@ internal sealed class UoPlusOptionsGump : Gump
         ? _speedMode.IsEnabled && _speedMode.IsChecked
         : Renderer.SpeedMode.SpeedModeDebug.Supported && _profile.LightingSpeedMode;
 
+    private static string NormalStatusText()
+    {
+        int cached = Renderer.Normals.NormalWorker.CachedCount();
+        int pending = Renderer.Normals.NormalWorker.PendingCount;
+        int done = Renderer.Normals.NormalWorker.CompletedCount;
+        int failed = Renderer.Normals.NormalWorker.FailedCount;
+        return $"Normal maps: {cached} cached, {pending} queued, {done} baked this session"
+            + (failed > 0 ? $", {failed} failed" : "")
+            + ((pending > 0 || done == 0) ? " (MoGe generates them while you play)." : ".");
+    }
+
+    private static string[] LampShadowOptions()
+    {
+        var values = new string[101];
+        for (int i = 0; i <= 100; i++) values[i] = i.ToString();
+        return values;
+    }
+
+    private int QualityPresetIndex()
+    {
+        // Infer from the current sub-options so opening the panel shows a
+        // sensible label rather than resetting anything.
+        if (_profile.SpeedModeAmbientOcclusion && _profile.SpeedModeLampShadows >= 10) return 3; // Ultra
+        if (_profile.SpeedModeAmbientOcclusion) return 2; // High
+        if (_profile.SpeedModeSoften >= 2) return 1; // Medium
+        return 0; // Low
+    }
+
+    private void ApplyQualityPreset(int index)
+    {
+        if (_speedMode == null) return;
+        switch (index)
+        {
+            case 0: // Low
+                _speedMode.IsChecked = true;
+                _speedSoften.Value = 0;
+                _speedLampShadows.SelectedIndex = 2;
+                _speedSunShadows.IsChecked = false;
+                _speedWindowLight.IsChecked = false;
+                if (_speedAo != null) _speedAo.IsChecked = false;
+                if (_speedNormalMaps != null) _speedNormalMaps.IsChecked = false;
+                break;
+            case 1: // Medium
+                _speedMode.IsChecked = true;
+                _speedSoften.Value = 2;
+                _speedLampShadows.SelectedIndex = 4;
+                _speedSunShadows.IsChecked = true;
+                _speedWindowLight.IsChecked = true;
+                if (_speedAo != null) _speedAo.IsChecked = false;
+                if (_speedNormalMaps != null) _speedNormalMaps.IsChecked = true;
+                break;
+            case 2: // High
+                _speedMode.IsChecked = true;
+                _speedSoften.Value = 3;
+                _speedLampShadows.SelectedIndex = 6;
+                _speedSunShadows.IsChecked = true;
+                _speedWindowLight.IsChecked = true;
+                if (_speedAo != null) _speedAo.IsChecked = true;
+                if (_speedNormalMaps != null) _speedNormalMaps.IsChecked = true;
+                break;
+            default: // Ultra
+                _speedMode.IsChecked = true;
+                _speedSoften.Value = 5;
+                _speedLampShadows.SelectedIndex = 10;
+                _speedSunShadows.IsChecked = true;
+                _speedWindowLight.IsChecked = true;
+                if (_speedAo != null) _speedAo.IsChecked = true;
+                if (_speedNormalMaps != null) _speedNormalMaps.IsChecked = true;
+                break;
+        }
+        _refreshDependents();
+    }
+
     private void AddFeatureRows(ScrollArea area, ref int y, UoPlusFeature mask)
     {
         foreach (var feature in UoPlusOptions.Features)
@@ -118,8 +204,17 @@ internal sealed class UoPlusOptionsGump : Gump
         }
     }
 
+    private Combobox _quality;
+
     private void BuildLighting(ScrollArea area, ref int y)
     {
+        // PORT DEVIATION (GUO): one-click quality presets (staged controls only;
+        // Apply still writes the profile, so the user can tweak afterwards).
+        area.Add(new Label("Quality preset", true, 0xFFFF, font: 1) { X = 4, Y = y }); y += 24;
+        _quality = new Combobox(4, y, Width - 100,
+            new[] { "Low", "Medium", "High", "Ultra" }, QualityPresetIndex(), font: 1);
+        area.Add(_quality); y += 42;
+        _quality.OnOptionSelected += (_, index) => ApplyQualityPreset(index);
         // PORT DEVIATION (GUO): ADR-0048; same profile field as Classic Options.
         _speedMode = new Checkbox(0xD2, 0xD3, "Lighting speed mode (GPU per-pixel lights)", 1, 0xFFFF)
             { X=4, Y=y, IsChecked=_profile.LightingSpeedMode, IsEnabled=Renderer.SpeedMode.SpeedModeDebug.Supported };
@@ -148,17 +243,133 @@ internal sealed class UoPlusOptionsGump : Gump
         _speedSoften=new HSliderBar(4,y+22,Width-110,0,10,System.Math.Clamp(_profile.SpeedModeSoften,0,10),
             HSliderBarStyle.MetalWidgetRecessedBar,true,1,0xFFFF);
         area.Add(_speedSoften); y+=54;
+        // PORT DEVIATION (GUO): player light shaping.
+        area.Add(new Label("Light range (%)",true,0xFFFF,font:1) { X=4,Y=y });
+        _speedLightRange=new HSliderBar(4,y+22,Width-110,25,2000,System.Math.Clamp(_profile.SpeedModeLightRange,25,2000),
+            HSliderBarStyle.MetalWidgetRecessedBar,true,5,0xFFFF);
+        area.Add(_speedLightRange); y+=54;
+        area.Add(new Label("Light brightness (%)",true,0xFFFF,font:1) { X=4,Y=y });
+        _speedLightBrightness=new HSliderBar(4,y+22,Width-110,25,200,System.Math.Clamp(_profile.SpeedModeLightBrightness,25,200),
+            HSliderBarStyle.MetalWidgetRecessedBar,true,1,0xFFFF);
+        area.Add(_speedLightBrightness); y+=54;
+        // PORT DEVIATION (GUO): raw light energy (a candle's baked energy is
+        // ~0.05, so brightness alone cannot add punch).
+        area.Add(new Label("Light energy (%)",true,0xFFFF,font:1) { X=4,Y=y });
+        _speedLightEnergy=new HSliderBar(4,y+22,Width-110,25,1000,System.Math.Clamp(_profile.SpeedModeLightEnergy,25,1000),
+            HSliderBarStyle.MetalWidgetRecessedBar,true,5,0xFFFF);
+        area.Add(_speedLightEnergy); y+=54;
+        area.Add(new Label("Sun / moon brightness (%)",true,0xFFFF,font:1) { X=4,Y=y });
+        _speedAmbientBrightness=new HSliderBar(4,y+22,Width-110,0,200,System.Math.Clamp(_profile.SpeedModeAmbientBrightness,0,200),
+            HSliderBarStyle.MetalWidgetRecessedBar,true,1,0xFFFF);
+        area.Add(_speedAmbientBrightness); y+=54;
+
+        // --- Atmosphere (parallel layer; full customization). ---------------
+        area.Add(new Label("- Atmosphere -", true, 0xFFFF, font: 1) { X = 4, Y = y }); y += 28;
+        _atmoEnabled = new Checkbox(0xD2, 0xD3, "Atmosphere effects", 1, 0xFFFF)
+            { X = 4, Y = y, IsChecked = _profile.AtmosphereEnabled };
+        area.Add(_atmoEnabled); y += 30;
+        void Slider(string label, int min, int max, int value, out HSliderBar bar, ref int yy)
+        {
+            area.Add(new Label(label, true, 0xFFFF, font: 1) { X = 4, Y = yy });
+            bar = new HSliderBar(4, yy + 22, Width - 110, min, max, System.Math.Clamp(value, min, max),
+                HSliderBarStyle.MetalWidgetRecessedBar, true, 1, 0xFFFF);
+            area.Add(bar); yy += 54;
+        }
+        Slider("Mote density (%, up to 100x)", 0, 10000, _profile.AtmoMoteDensity, out _atmoMoteDensity, ref y);
+        Slider("Atmosphere particle budget", 0, 32768, _profile.AtmoParticleCap, out _atmoParticleCap, ref y);
+        Slider("Mote light-catch (%)", 0, 200, _profile.AtmoMoteLightCatch, out _atmoMoteLightCatch, ref y);
+        Slider("Mote size min (%)", 25, 300, _profile.AtmoMoteSizeMin, out _atmoMoteSize, ref y);
+        Slider("Mote size max (%)", 25, 300, _profile.AtmoMoteSizeMax, out _atmoMoteSizeMax, ref y);
+        Slider("Mote drift (%)", 0, 200, _profile.AtmoMoteDrift, out _atmoMoteDrift, ref y);
+        area.Add(new Label("Fog layers", true, 0xFFFF, font: 1) { X = 4, Y = y }); y += 24;
+        _atmoFogLayers = new Combobox(4, y, Width - 100, new[] { "0", "1", "2", "3" },
+            System.Math.Clamp(_profile.AtmoFogLayers, 0, 3), font: 1);
+        area.Add(_atmoFogLayers); y += 42;
+        Slider("Fog density (%)", 0, 100, _profile.AtmoFogDensity, out _atmoFogDensity, ref y);
+        Slider("Fog distance (%)", 25, 300, _profile.AtmoFogDistance, out _atmoFogDistance, ref y);
+        Slider("Ground mist density (%)", 0, 100, _profile.AtmoGroundMistDensity, out _atmoMistDensity, ref y);
+        Slider("Ground mist height (%)", 0, 100, _profile.AtmoGroundMistHeight, out _atmoMistHeight, ref y);
+        _atmoShafts = new Checkbox(0xD2, 0xD3, "Sun god rays (through windows)", 1, 0xFFFF)
+            { X = 4, Y = y, IsChecked = _profile.AtmoShaftsEnabled };
+        area.Add(_atmoShafts); y += 30;
+        Slider("Light shaft strength (%)", 0, 200, _profile.AtmoShaftStrength, out _atmoShaftStrength, ref y);
+        Slider("Light shaft length (%)", 25, 400, _profile.AtmoShaftLength, out _atmoShaftLength, ref y);
+        Slider("Light shaft decay (%)", 0, 200, _profile.AtmoShaftDecay, out _atmoShaftDecay, ref y);
+        Slider("Atmosphere wind (%)", -100, 100, _profile.AtmoWind, out _atmoWind, ref y);
         // PORT DEVIATION (GUO): ADR-0048; preserve existing night/soften controls.
         area.Add(new Label("Lamp shadows (lights)",true,0xFFFF,font:1) { X=4,Y=y }); y+=24;
         _speedLampShadows=new Combobox(4,y,Width-100,
-            new[] { "0","1","2","3","4","5","6","7","8","9","10" },_profile.SpeedModeLampShadows,font:1);
+            LampShadowOptions(),System.Math.Clamp(_profile.SpeedModeLampShadows,0,100),font:1);
         area.Add(_speedLampShadows); y+=42;
+        area.Add(new Label("Shadow softness (%)",true,0xFFFF,font:1) { X=4,Y=y }); y+=24;
+        _speedShadowSoftness=new HSliderBar(4,y,Width-110,0,300,
+            System.Math.Clamp(_profile.SpeedModeShadowSoftness,0,300),HSliderBarStyle.MetalWidgetRecessedBar,true,5,0xFFFF);
+        area.Add(_speedShadowSoftness); y+=54;
         _speedSunShadows=new Checkbox(0xD2,0xD3,"Sun and moon shadows",1,0xFFFF)
             { X=4,Y=y,IsChecked=_profile.SpeedModeSunShadows };
         area.Add(_speedSunShadows); y+=30;
         _speedWindowLight=new Checkbox(0xD2,0xD3,"Window light by day",1,0xFFFF)
             { X=4,Y=y,IsChecked=_profile.SpeedModeWindowLight };
         area.Add(_speedWindowLight); y+=30;
+        // PORT DEVIATION (GUO): pin the sun angle instead of following the shard
+        // clock, and give every lamp visible light shafts.
+        _sunAngleOverride=new Checkbox(0xD2,0xD3,"Pin sun angle",1,0xFFFF)
+            { X=4,Y=y,IsChecked=_profile.SunAngleOverride };
+        area.Add(_sunAngleOverride); y+=30;
+        area.Add(new Label("Sun direction (deg)",true,0xFFFF,font:1) { X=4,Y=y }); y+=24;
+        _sunAzimuth=new HSliderBar(4,y,Width-110,0,359,
+            System.Math.Clamp(_profile.SunAzimuth,0,359),HSliderBarStyle.MetalWidgetRecessedBar,true,5,0xFFFF);
+        area.Add(_sunAzimuth); y+=44;
+        area.Add(new Label("Sun height (deg)",true,0xFFFF,font:1) { X=4,Y=y }); y+=24;
+        _sunAltitude=new HSliderBar(4,y,Width-110,1,90,
+            System.Math.Clamp(_profile.SunAltitude,1,90),HSliderBarStyle.MetalWidgetRecessedBar,true,5,0xFFFF);
+        area.Add(_sunAltitude); y+=44;
+        area.Add(new Label("Light rays (%)",true,0xFFFF,font:1) { X=4,Y=y }); y+=24;
+        _lightShafts=new HSliderBar(4,y,Width-110,0,100,
+            System.Math.Clamp(_profile.LightShafts,0,100),HSliderBarStyle.MetalWidgetRecessedBar,true,5,0xFFFF);
+        area.Add(_lightShafts); y+=44;
+        // PORT DEVIATION (GUO): normal-based facing and screen-space AO.
+        _speedNormalMaps=new Checkbox(0xD2,0xD3,"Normal-map facing (depth)",1,0xFFFF)
+            { X=4,Y=y,IsChecked=_profile.SpeedModeNormalMaps };
+        area.Add(_speedNormalMaps); y+=30;
+        _speedAo=new Checkbox(0xD2,0xD3,"Ambient occlusion",1,0xFFFF)
+            { X=4,Y=y,IsChecked=_profile.SpeedModeAmbientOcclusion };
+        area.Add(_speedAo); y+=30;
+        // PORT DEVIATION (GUO): subtle pointer light, world reacts to the mouse.
+        _cursorLight=new Checkbox(0xD2,0xD3,"Cursor light",1,0xFFFF)
+            { X=4,Y=y,IsChecked=_profile.CursorLight };
+        area.Add(_cursorLight); y+=30;
+        // PORT DEVIATION (GUO): gump art relief, lit by the cursor light.
+        area.Add(new Label("Gump relief (%)", true, 0xFFFF, font: 1) { X = 4, Y = y });
+        _gumpRelief = new HSliderBar(4, y + 22, Width - 110, 0, 100,
+            System.Math.Clamp(_profile.GumpRelief, 0, 100), HSliderBarStyle.MetalWidgetRecessedBar, true, 1, 0xFFFF);
+        area.Add(_gumpRelief); y += 54;
+        // PORT DEVIATION (GUO): specular and floor relief; 0 on either keeps
+        // the old diffuse-only/flat-floor pass.
+        area.Add(new Label("Specular highlights (%)", true, 0xFFFF, font: 1) { X = 4, Y = y });
+        _speedSpecular = new HSliderBar(4, y + 22, Width - 110, 0, 200,
+            System.Math.Clamp(_profile.SpeedModeSpecular, 0, 200), HSliderBarStyle.MetalWidgetRecessedBar, true, 1, 0xFFFF);
+        area.Add(_speedSpecular); y += 54;
+        area.Add(new Label("Specular gloss", true, 0xFFFF, font: 1) { X = 4, Y = y });
+        _speedGloss = new HSliderBar(4, y + 22, Width - 110, 1, 100,
+            System.Math.Clamp(_profile.SpeedModeGloss, 1, 100), HSliderBarStyle.MetalWidgetRecessedBar, true, 1, 0xFFFF);
+        area.Add(_speedGloss); y += 54;
+        area.Add(new Label("Floor normal relief (%)", true, 0xFFFF, font: 1) { X = 4, Y = y });
+        _speedFloorNormals = new HSliderBar(4, y + 22, Width - 110, 0, 100,
+            System.Math.Clamp(_profile.SpeedModeFloorNormalStrength, 0, 100), HSliderBarStyle.MetalWidgetRecessedBar, true, 1, 0xFFFF);
+        area.Add(_speedFloorNormals); y += 54;
+        // PORT DEVIATION (GUO): bump derived from the art's own luminance, so
+        // relief shows on sprites with no MoGe bake. 0 keeps the old normal.
+        area.Add(new Label("Art-derived bump (%)", true, 0xFFFF, font: 1) { X = 4, Y = y });
+        _speedArtBump = new HSliderBar(4, y + 22, Width - 110, 0, 100,
+            System.Math.Clamp(_profile.SpeedModeArtBump, 0, 100), HSliderBarStyle.MetalWidgetRecessedBar, true, 1, 0xFFFF);
+        area.Add(_speedArtBump); y += 54;
+        _normalStatus = new Label(NormalStatusText(), true, 0x0386, Width - 70, 2) { X = 4, Y = y };
+        area.Add(_normalStatus);
+        y += Math.Max(_normalStatus.Height, 30) + 6;
+        // PORT DEVIATION (GUO): live apply. Moving any lighting slider commits
+        // it at once; the Apply button is only needed for the other sections.
+        AutoApplySliders(area);
         // Classic shadows stay a native UO option; this is only their effective status.
         string shadows = GuoEffectPolicy.ClassicShadowsStatus(_profile);
         if (!string.IsNullOrEmpty(shadows))
@@ -176,11 +387,23 @@ internal sealed class UoPlusOptionsGump : Gump
         void SpeedControls() {
             bool enabled=_speedMode.IsEnabled && _speedMode.IsChecked;
             _speedNightFloor.IsEnabled=_speedSoften.IsEnabled=enabled;
+            _speedLightRange.IsEnabled=_speedLightBrightness.IsEnabled=_speedAmbientBrightness.IsEnabled=enabled;
+            if(_speedLightEnergy!=null) _speedLightEnergy.IsEnabled=enabled;
 #if GUO_LABS
             _localClock.IsEnabled=enabled;
             _localClockHour.IsEnabled=enabled&&_localClock.IsChecked;
 #endif
             _speedLampShadows.IsEnabled=_speedSunShadows.IsEnabled=_speedWindowLight.IsEnabled=enabled;
+            if(_speedShadowSoftness!=null) _speedShadowSoftness.IsEnabled=enabled;
+            if(_speedNormalMaps!=null) _speedNormalMaps.IsEnabled=enabled;
+            if(_speedAo!=null) _speedAo.IsEnabled=enabled;
+            if(_cursorLight!=null) _cursorLight.IsEnabled=enabled;
+            if(_gumpRelief!=null) _gumpRelief.IsEnabled=enabled;
+            if(_speedSpecular!=null) _speedSpecular.IsEnabled=enabled;
+            if(_speedGloss!=null) _speedGloss.IsEnabled=enabled;
+            if(_speedFloorNormals!=null) _speedFloorNormals.IsEnabled=enabled;
+            if(_speedArtBump!=null) _speedArtBump.IsEnabled=enabled;
+            if(_normalStatus!=null) _normalStatus.Text=NormalStatusText();
         }
 #if GUO_LABS
         _localClock.ValueChanged+=(_,_)=>_refreshDependents();
@@ -328,10 +551,47 @@ internal sealed class UoPlusOptionsGump : Gump
 #endif
             _profile.SpeedModeNightFloor=_speedNightFloor.Value;
             _profile.SpeedModeSoften=_speedSoften.Value;
+            _profile.SpeedModeLightRange=_speedLightRange.Value;
+            _profile.SpeedModeLightBrightness=_speedLightBrightness.Value;
+            _profile.SpeedModeLightEnergy=_speedLightEnergy.Value;
+            _profile.SpeedModeAmbientBrightness=_speedAmbientBrightness.Value;
+            if (_atmoEnabled != null)
+            {
+                _profile.AtmosphereEnabled = _atmoEnabled.IsChecked;
+                _profile.AtmoMoteDensity = _atmoMoteDensity.Value;
+                _profile.AtmoParticleCap = _atmoParticleCap.Value;
+                _profile.AtmoMoteLightCatch = _atmoMoteLightCatch.Value;
+                _profile.AtmoMoteSizeMin = _atmoMoteSize.Value;
+                _profile.AtmoMoteSizeMax = _atmoMoteSizeMax.Value;
+                _profile.AtmoMoteDrift = _atmoMoteDrift.Value;
+                _profile.AtmoFogLayers = _atmoFogLayers.SelectedIndex;
+                _profile.AtmoFogDensity = _atmoFogDensity.Value;
+                _profile.AtmoFogDistance = _atmoFogDistance.Value;
+                _profile.AtmoGroundMistDensity = _atmoMistDensity.Value;
+                _profile.AtmoGroundMistHeight = _atmoMistHeight.Value;
+                _profile.AtmoShaftsEnabled = _atmoShafts.IsChecked;
+                _profile.AtmoShaftStrength = _atmoShaftStrength.Value;
+                _profile.AtmoShaftLength = _atmoShaftLength.Value;
+                _profile.AtmoShaftDecay = _atmoShaftDecay.Value;
+                _profile.AtmoWind = _atmoWind.Value;
+            }
             // PORT DEVIATION (GUO): ADR-0048; parent off leaves these inert.
             _profile.SpeedModeLampShadows=_speedLampShadows.SelectedIndex;
+            _profile.SpeedModeShadowSoftness=_speedShadowSoftness.Value;
+            _profile.SunAngleOverride=_sunAngleOverride.IsChecked;
+            _profile.SunAzimuth=_sunAzimuth.Value;
+            _profile.SunAltitude=_sunAltitude.Value;
+            _profile.LightShafts=_lightShafts.Value;
             _profile.SpeedModeSunShadows=_speedSunShadows.IsChecked;
             _profile.SpeedModeWindowLight=_speedWindowLight.IsChecked;
+            _profile.SpeedModeNormalMaps=_speedNormalMaps.IsChecked;
+            _profile.SpeedModeAmbientOcclusion=_speedAo.IsChecked;
+            _profile.CursorLight=_cursorLight.IsChecked;
+            _profile.GumpRelief=_gumpRelief.Value;
+            _profile.SpeedModeSpecular=_speedSpecular.Value;
+            _profile.SpeedModeGloss=_speedGloss.Value;
+            _profile.SpeedModeFloorNormalStrength=_speedFloorNormals.Value;
+            _profile.SpeedModeArtBump=_speedArtBump.Value;
         }
         if (_weather)
         {
@@ -372,8 +632,24 @@ internal sealed class UoPlusOptionsGump : Gump
             _localClock.IsChecked=false;_localClockHour.Value=12;
 #endif
             _speedNightFloor.Value=_speedSoften.Value=3;
+            _speedLightRange.Value=_speedLightBrightness.Value=_speedAmbientBrightness.Value=100;
+            _speedLightEnergy.Value=100;
+            if (_atmoEnabled != null)
+            {
+                _atmoEnabled.IsChecked = false;
+                _atmoMoteDensity.Value = 0; _atmoMoteLightCatch.Value = 100;
+                _atmoParticleCap.Value = 512;
+                _atmoMoteSize.Value = 60; _atmoMoteSizeMax.Value = 140; _atmoMoteDrift.Value = 100;
+                _atmoFogLayers.SelectedIndex = 0; _atmoFogDensity.Value = 0; _atmoFogDistance.Value = 100;
+                _atmoMistDensity.Value = 0; _atmoMistHeight.Value = 50;
+                _atmoShafts.IsChecked = true; _atmoShaftStrength.Value = 100;
+                _atmoShaftLength.Value = 100; _atmoShaftDecay.Value = 100; _atmoWind.Value = 30;
+            }
             _speedLampShadows.SelectedIndex=6;
+            _speedShadowSoftness.Value=100;
             _speedSunShadows.IsChecked=_speedWindowLight.IsChecked=true;
+            _speedNormalMaps.IsChecked=_speedAo.IsChecked=false;
+            _speedSpecular.Value=100; _speedGloss.Value=40; _speedFloorNormals.Value=0; _speedArtBump.Value=0;
         }
         if (_weather)
         {
@@ -415,5 +691,84 @@ internal sealed class UoPlusOptionsGump : Gump
             case 3: RestoreDefaults(); break;
             case 4: if (ApplyChanges()) Dispose(); break;
         }
+    }
+
+    // PORT DEVIATION (GUO): live apply for the lighting page. Sliders commit
+    // from their own event; checkboxes and comboboxes have no event, so a
+    // cheap 200 ms signature poll catches those too.
+    private ulong _lastLiveApplyMs;
+    private ulong _lastPollMs;
+    private string _lastPollSignature = "";
+
+    public override void Update()
+    {
+        base.Update();
+        if (!_lighting || _defaultsStaged || IsDisposed)
+        {
+            return;
+        }
+
+        ulong now = Godot.Time.GetTicksMsec();
+        if (now - _lastPollMs < 200)
+        {
+            return;
+        }
+
+        _lastPollMs = now;
+        string signature = ControlSignature(this);
+        if (signature == _lastPollSignature)
+        {
+            return;
+        }
+
+        _lastPollSignature = signature;
+        LiveApply();
+    }
+
+    private static string ControlSignature(Control parent)
+    {
+        var text = new System.Text.StringBuilder(64);
+        foreach (Control child in parent.Children)
+        {
+            switch (child)
+            {
+                case Checkbox box: text.Append(box.IsChecked ? '1' : '0'); break;
+                case Combobox combo: text.Append(combo.SelectedIndex).Append(','); break;
+            }
+
+            text.Append(ControlSignature(child));
+        }
+
+        return text.ToString();
+    }
+
+    private void AutoApplySliders(Control parent)
+    {
+        foreach (Control child in parent.Children)
+        {
+            if (child is HSliderBar slider)
+            {
+                slider.ValueChanged += (_, _) => LiveApply();
+            }
+
+            AutoApplySliders(child);
+        }
+    }
+
+    private void LiveApply()
+    {
+        if (_defaultsStaged || IsDisposed)
+        {
+            return;
+        }
+
+        ulong now = Godot.Time.GetTicksMsec();
+        bool save = now - _lastLiveApplyMs > 500;
+        if (save)
+        {
+            _lastLiveApplyMs = now;
+        }
+
+        ApplyChanges(save);
     }
 }

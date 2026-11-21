@@ -67,7 +67,13 @@ internal sealed partial class OrderedWorldDevice
         using var surface=SamplerUniform(new RDUniform { UniformType=RD.UniformType.SamplerWithTexture,Binding=0 },_surfaceColor);
         using var curves=new RDUniform { UniformType=RD.UniformType.StorageBuffer,Binding=1 };
         curves.AddId(_speedCurvesBuffer);
-        _speedLightSet=_rd.UniformSetCreate(new Godot.Collections.Array<RDUniform> { surface,curves },_speedLightShader,0);
+        // PORT DEVIATION (GUO): the art-normal attachment. Off, nothing reads
+        // binding 2; the G-buffer's class-based facing is unchanged. The DEBUG
+        // sky-terms fixture hands in a synthetic surface only, so fall back to
+        // the colour buffer there.
+        using var normal=SamplerUniform(new RDUniform { UniformType=RD.UniformType.SamplerWithTexture,Binding=2 },
+            _surfaceNormal.IsValid ? _surfaceNormal : _surfaceColor);
+        _speedLightSet=_rd.UniformSetCreate(new Godot.Collections.Array<RDUniform> { surface,curves,normal },_speedLightShader,0);
         Require(_speedLightSet,"speed surface/curves set");
         using var sampler=new RDSamplerState { MinFilter=RD.SamplerFilter.Linear,MagFilter=RD.SamplerFilter.Linear,
             RepeatU=RD.SamplerRepeatMode.ClampToEdge,RepeatV=RD.SamplerRepeatMode.ClampToEdge };
@@ -86,9 +92,13 @@ internal sealed partial class OrderedWorldDevice
 #endif
     private Rid SpeedProgramRT(string vertex,string fragment)
     {
-        string ambientOutput="light=vec4(pc.ambient_roof.rgb*(roof*sun),1); return;";
+        // PORT DEVIATION (GUO): production uses the sky-light + screen-space AO
+        // output. It used to be swapped in only under #if DEBUG, so release
+        // builds silently lost AO and the sky terms; only the probe baseline
+        // compiles the legacy expression now.
+        string ambientOutput=SkyLightTerms.OutputGlsl;
 #if DEBUG
-        if(!ProbeLegacyAmbientOutput) ambientOutput=SkyLightTerms.OutputGlsl;
+        if(ProbeLegacyAmbientOutput) ambientOutput="light=vec4(pc.ambient_roof.rgb*(roof*sun),1); return;";
 #endif
         using var source=new RDShaderSource { Language=RD.ShaderLanguage.Glsl,
             SourceVertex=SpeedShader(vertex),SourceFragment=SpeedShader(fragment)
@@ -172,6 +182,10 @@ internal sealed partial class OrderedWorldDevice
         try
         {
             EnsureLightRT();
+            // PORT DEVIATION (GUO): per-pixel normal facing (option).
+            bool normalMaps = Configuration.ProfileManager.CurrentProfile?.SpeedModeNormalMaps == true;
+            // PORT DEVIATION (GUO): screen-space ambient occlusion (option).
+            bool ambientOcclusion = Configuration.ProfileManager.CurrentProfile?.SpeedModeAmbientOcclusion == true;
             if(_speedReleaseInputs!=frame.ReleaseInputs) { _speedReleaseInputs?.Invoke(); _speedReleaseInputs=frame.ReleaseInputs; }
             frame.TargetSize=Size;
             frame.ReceiverSurface=_surfaceColor;
@@ -212,7 +226,7 @@ internal sealed partial class OrderedWorldDevice
                         ScreenMode=new Vector4(Size.X,Size.Y,-1,0),
                         OriginCurve=new Vector4(0,0,0,SkyLightTerms.QuantizedSunBudget(frame.SunShadowStrength)),
                         AmbientRoof=new Vector4(frame.Ambient.X,frame.Ambient.Y,frame.Ambient.Z,frame.RoofShare),
-                        Unused=new Vector4(-1,frame.ShadowSoftnessTenths,0,frame.SunMask.IsValid ? 1 : 0) };
+                        Unused=new Vector4(-1,frame.ShadowSoftnessTenths,ambientOcclusion ? 1 : 0,frame.SunMask.IsValid ? 1 : 0) };
 #if DEBUG
                     push[0].ScreenMode.W=frame.AmbientProbeTerm;
 #endif
@@ -229,8 +243,10 @@ internal sealed partial class OrderedWorldDevice
                             ColourEnergy=new Vector4(source.Color.R,source.Color.G,source.Color.B,source.Energy*light.Flicker),
                             ReachBounds=new Vector4(reach.X,reach.Y,reach.Side/(float)reach.Scale,reach.Side/(float)reach.Scale),
                             ScreenMode=new Vector4(Size.X,Size.Y,i,light.MobileShadow.IsValid ? 1 : 0),
-                            OriginCurve=new Vector4(frame.Origin.X,frame.Origin.Y,(int)source.Curve,0),
-                            Unused=new Vector4(light.ShadowRow,frame.ShadowSoftnessTenths,frame.LampShadowAtlas.IsValid ? 1 : 0,0) };
+                            OriginCurve=new Vector4(frame.Origin.X,frame.Origin.Y,(int)source.Curve,normalMaps ? 1f : 0f),
+                            Unused=new Vector4(light.ShadowRow,frame.ShadowSoftnessTenths,frame.LampShadowAtlas.IsValid ? 1 : 0,
+                                Math.Clamp(GUO.Configuration.ProfileManager.CurrentProfile?.LightShafts ?? 0,0,100)*0.01f),
+                            AmbientRoof=new Vector4(frame.Specular,Math.Clamp(frame.Gloss,1f,100f),frame.FloorNormalRelief,ambientOcclusion ? 1 : 0) };
                         _rd.DrawListBindUniformSet(list,sets[i],1);
                         _rd.DrawListBindUniformSet(list,shadows[i],2);
                         _rd.DrawListSetPushConstant(list,MemoryMarshal.AsBytes(push),128);
@@ -267,7 +283,17 @@ internal sealed partial class OrderedWorldDevice
     private bool _keepSpeedLightWrapper;
     private void DisposeLightRT()
     {
-        SpeedLightReady=false; if(!_keepSpeedLightWrapper) SpeedLightTexture.TextureRdRid=default;
+        SpeedLightReady=false;
+        // PORT DEVIATION (GUO): the Texture2Drd wrapper owns the published RID.
+        // After the soften/presentation pass the wrapper points at the
+        // presentation target, not at _speedLight. Detach that target before
+        // disposing the pass (otherwise the pass frees it and the next
+        // TextureRdRid assignment frees the stale RID again, which left the
+        // light target invalid and the world black).
+        bool published = _lightPresentation != null && SpeedLightTexture.TextureRdRid.IsValid
+            && SpeedLightTexture.TextureRdRid == _lightPresentation.Output;
+        if(published) _lightPresentation.DetachTarget();
+        if(!_keepSpeedLightWrapper) SpeedLightTexture.TextureRdRid=default;
         DisposeLightPresentationRT();
         DisposeSoftenRT();
         if(_rd==null) return;

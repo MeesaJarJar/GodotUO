@@ -8,7 +8,9 @@ using GUO.Input;
 using GUO.Renderer;
 using GUO.Utility;
 using GUO.Compat;
+using Godot;
 using System.Collections.Generic;
+using Control = GUO.Game.UI.Controls.Control;
 
 namespace GUO.Game.Managers
 {
@@ -377,7 +379,22 @@ namespace GUO.Game.Managers
             }
 
             Profiler.EnterContext(Profiler.ProfilerContext.RENDER_FRAME_UI);
+
+            // PORT DEVIATION (GUO): gump relief lit by the pointer light. The
+            // uniforms are set only for this pass; world sprites are untouched.
+            Profile uiProfile = ProfileManager.CurrentProfile;
+            bool cursorLight = uiProfile?.CursorLight == true;
+            float relief = System.Math.Clamp(uiProfile?.GumpRelief ?? 60, 0, 100) * 0.01f;
+            Point pointer = Mouse.Position;
+            batcher.SetGlobalUniform("ui_cursor", new Vector2(pointer.X, pointer.Y));
+            batcher.SetGlobalUniform("ui_cursor_strength", cursorLight && relief > 0.001f ? 0.55f : 0f);
+            batcher.SetGlobalUniform("ui_cursor_radius", 260f);
+            batcher.SetGlobalUniform("gump_relief", relief);
+            batcher.SetGlobalUniform("ui_gump_pass", 1f);
+
             _renderLists.DrawRenderLists(batcher, sbyte.MaxValue);
+
+            batcher.SetGlobalUniform("ui_gump_pass", 0f);
             Profiler.ExitContext(Profiler.ProfilerContext.RENDER_FRAME_UI);
 
             batcher.SetStencil(null);

@@ -472,6 +472,37 @@ namespace GUO.Game.Scenes
                 return;
             }
 
+            // PORT DEVIATION (GUO): "Window light by day" off also suppresses the
+            // shard's classic window lamps (a light offer standing on a window
+            // tile), so the checkbox means what it says. Other lamps are kept.
+            if (Configuration.ProfileManager.CurrentProfile?.SpeedModeWindowLight == false && lightObject != null)
+            {
+                try
+                {
+                    var windows = Renderer.SpeedMode.WindowLight.WindowLightTable.BuiltIn;
+                    ref var statics = ref Client.Game.UO.FileManager.TileData.StaticData;
+                    static bool IsWindowName(ref StaticTiles data)
+                        => data.Name != null && data.Name.Contains("window", StringComparison.OrdinalIgnoreCase);
+                    // The light offer itself, or any object on its tile, whose art
+                    // is a window (by the built-in table or the tiledata name).
+                    if (windows.ContainsKey(lightObject.Graphic)) return;
+                    if (lightObject is Static or Multi && lightObject.Graphic < statics.Length
+                        && IsWindowName(ref statics[lightObject.Graphic])) return;
+                    GameObject ownerTile = _world.Map.GetTile(obj.X, obj.Y);
+                    for (GameObject o = ownerTile; o != null; o = o.TNext)
+                    {
+                        if (o is Static or Multi && o.Graphic < statics.Length
+                            && (windows.ContainsKey(o.Graphic) || IsWindowName(ref statics[o.Graphic])))
+                        {
+                            return;
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+
             bool canBeAdded = true;
 
             int testX = obj.X + 1;
@@ -622,7 +653,24 @@ namespace GUO.Game.Scenes
             _renderLists.Clear();
             _visibleChunks.Clear();
             _meshChunks.Clear(); // PORT DEVIATION (GUO): ADR-0044
+            GatherDirtyChunks = 0; // PORT DEVIATION (GUO): census
+            GUO.Game.Map.ChunkMesh.GatherCalls++; // walks per frame (see GameScene.Update)
+            GatherSeen = 0;
+            // PORT DEVIATION (GUO): -profile split of GatherSeen, same frame.
+            GatherSeenLand = GatherSeenStatic = GatherSeenMulti = GatherSeenOther = 0;
+            GatherMoved = GatherInMesh = 0;
+            GatherCullX = GatherCullY = GatherCullZ = GatherCullAlpha = GatherCullOther = 0;
+            GatherPass = 0;
+            GatherPosMs = GatherWalkMs = 0;
+            // PORT DEVIATION (GUO): -profile split of the Gather stage, same frame.
+            GatherLookupMs = GatherReuseMs = GatherBeginMs = GatherEndMs = 0;
+            GatherZScanMs = GatherMeshResetMs = GatherPostMs = GatherRestMs = GatherLoopMs = 0;
+            GatherChunks = GatherChunksSkipCleared = GatherChunksSkipMask = 0;
+            GatherChunksSkipOffScreen = GatherChunksWalked = GatherZScanObjects = 0;
+            // PORT DEVIATION (GUO): perf, the roof-receiver refresh phase.
+            _roofRefreshPhase = (byte)((_roofRefreshPhase + 1) & 3);
             RenderLists.ChunksSkipped = 0; // PORT DEVIATION (GUO): perf probe count
+            TileChainsSkipped = 0; // PORT DEVIATION (GUO): perf, review item B at tile level
 
             _foliageCount = 0;
 
@@ -716,35 +764,81 @@ namespace GUO.Game.Scenes
             // this synchronous gather; object-dependent decisions stay live.
             GatherInputs gatherInputs = CaptureGatherInputs();
 
+            // PORT DEVIATION (GUO): -profile split of Gather; one clock read a
+            // block, none while the profile gump is closed.
+            long loopAt = SplitAt();
+            long zScanBase = ChunkZScanObjects;
             for (var chunkX = minChunkX; chunkX <= maxChunkX; chunkX++)
             {
                 for (var chunkY = minChunkY; chunkY <= maxChunkY; chunkY++)
                 {
+                    // PORT DEVIATION (GUO): -profile split of Gather; the loop
+                    // itself, then each block of the chunk's work.
+                    GatherChunks++;
+                    long splitAt = SplitAt();
                     var chunk = map.GetChunk2(chunkX, chunkY, true);
                     if (chunk == null || chunk.IsDestroyed)
+                    {
+                        SplitAdd(splitAt, ref GatherLookupMs);
                         continue;
+                    }
 
                     // PORT DEVIATION (GUO): --gpu-world (ADR-0007). A chunk built
                     // for the other path, or for a pass that is gone, rebuilds.
                     if (chunk.Mesh.Instanced != GpuWorld.Building || chunk.Mesh.InstancesStale)
                     {
                         chunk.Mesh.IsDirty = true;
+                        GUO.Game.Map.ChunkMesh.StaleDirty++; // PORT DEVIATION (GUO): churn diagnosis
                     }
+                    SplitAdd(splitAt, ref GatherLookupMs); // PORT DEVIATION (GUO): -profile
 
                     // Build chunk mesh if dirty
                     bool built = false; // PORT DEVIATION (GUO): ChunkReuse
                     if (chunk.Mesh.IsDirty)
                     {
+                        GatherDirtyChunks++; // PORT DEVIATION (GUO): census
                         built = true;
                         stageAt = PerfStages.Add(PerfStages.Stage.Gather, stageAt);
-                        chunk.Mesh.Build(chunk, _world);
+                        try
+                        {
+                            chunk.Mesh.Build(chunk, _world);
+                        }
+                        catch (System.Exception buildError)
+                        {
+                            // PORT DEVIATION (GUO): a build that throws leaves the
+                            // chunk dirty for ever (the flag is cleared inside
+                            // Build), which rebuilds it every frame. Name it once.
+                            GUO.Game.Map.ChunkMesh.BuildFailures++;
+                            if (GUO.Game.Map.ChunkMesh.BuildFailures <= 5)
+                            {
+                                Godot.GD.PrintErr(
+                                    $"[GUO build] chunk {chunk.X},{chunk.Y} failed: {buildError}");
+                            }
+                        }
+                        if (chunk.Mesh.IsDirty)
+                        {
+                            // A silent early return looks exactly like a failure.
+                            GUO.Game.Map.ChunkMesh.BuildStillDirty++;
+                            if (GUO.Game.Map.ChunkMesh.BuildStillDirty <= 5)
+                            {
+                                Godot.GD.PrintErr(
+                                    $"[GUO build] chunk {chunk.X},{chunk.Y} still dirty after Build()");
+                            }
+                        }
                         stageAt = PerfStages.Add(PerfStages.Stage.MeshBuild, stageAt);
                     }
 
                     // PORT DEVIATION (GUO): ADR-0049. Neighbouring live roof
                     // edits can change a resident receiver without changing its
                     // native colour mesh. Refresh before resident admission.
-                    if (UseSpeedLights)
+                    // PORT DEVIATION (GUO): perf. The check re-derives surface
+                    // data for every cached roof of every chunk, and it was the
+                    // frame's largest single block (~1.5 ms over ~300 chunks).
+                    // Roof edits are human-paced, so refresh each chunk on one
+                    // of four phases: a change lands within four frames, which
+                    // is invisible, and the cost per frame falls fourfold.
+                    splitAt = SplitAt();
+                    if (UseSpeedLights && ((chunk.X + chunk.Y) & 3) == _roofRefreshPhase)
                     {
                         chunk.Mesh.RefreshPhysicalRoofReceivers();
                     }
@@ -754,27 +848,34 @@ namespace GUO.Game.Scenes
                         chunk.Mesh.Instances.Show(); // PORT DEVIATION (GUO): --gpu-world
                         GpuWorld.InstancesShown++;
                     }
+                    SplitAdd(splitAt, ref GatherPostMs); // PORT DEVIATION (GUO): -profile
 
                     // PORT DEVIATION (GUO): ADR-0044, an unchanged chunk keeps its last walk.
                     // PORT DEVIATION (GUO): ADR-0044. An off-screen chunk's walk
                     // is skipped below after a reset; one already reset and
                     // unchanged has nothing to clear, so it skips that too.
+                    splitAt = SplitAt();
                     if (SkipClearedOffScreen(chunk, built))
                     {
 #if DEBUG
                         ObserveAttributionChunk(chunk,null,built,"offscreen-retained-skip");
 #endif
                         _visibleChunks.Add(chunk);
+                        SplitAdd(splitAt, ref GatherLookupMs);
                         continue;
                     }
+                    SplitAdd(splitAt, ref GatherLookupMs);
 
                     // Only the tiles in walkMask are walked; null walks the chunk whole.
+                    splitAt = SplitAt();
                     ulong? walkMask = ReusableTiles(chunk, gatherInputs, built);
+                    SplitAdd(splitAt, ref GatherReuseMs); // PORT DEVIATION (GUO): -profile
 #if DEBUG
                     ObserveAttributionChunk(chunk,walkMask,built);
 #endif
                     if (walkMask == 0 && !VerifyChunkReuse)
                     {
+                        GatherChunksSkipMask++;
                         _visibleChunks.Add(chunk);
                         _meshChunks.Add(chunk);
                         continue;
@@ -782,6 +883,7 @@ namespace GUO.Game.Scenes
                     bool verifyReuse = walkMask != null && VerifyChunkReuse;
                     int landStamp = chunk.Mesh.Land.ContentStamp, staticStamp = chunk.Mesh.Statics.ContentStamp;
 
+                    splitAt = SplitAt();
                     if (walkMask is ulong partial)
                     {
                         ClearTileVisibility(chunk, partial);
@@ -794,6 +896,7 @@ namespace GUO.Game.Scenes
                         chunk.Mesh.Statics.ResetVisibility();
                         chunk.Mesh.Statics.ResetAlpha();
                     }
+                    SplitAdd(splitAt, ref GatherMeshResetMs); // PORT DEVIATION (GUO): -profile
 
                     _visibleChunks.Add(chunk);
                     _meshChunks.Add(chunk);
@@ -811,6 +914,7 @@ namespace GUO.Game.Scenes
                     // them can be drawn. Off-screen alpha fades and name handles
                     // start at that visit instead, at least ~500 world px from
                     // the edge, where a fade (about 220 ms) cannot be seen.
+                    splitAt = SplitAt();
                     if (RenderLists.SkipOffScreenChunks && ChunkOffScreen(chunk.X, chunk.Y))
                     {
                         if (UpdateDrawPosition)
@@ -821,9 +925,13 @@ namespace GUO.Game.Scenes
                         MarkOffScreenCleared(chunk, walkMask == null); // PORT DEVIATION (GUO): ADR-0044
 
                         RenderLists.ChunksSkipped++;
+                        GatherChunksSkipOffScreen++;
+                        SplitAdd(splitAt, ref GatherLookupMs);
                         continue;
                     }
+                    SplitAdd(splitAt, ref GatherLookupMs);
 
+                    GatherChunksWalked++;
                     _forcePositions = chunk.ScreenPositionsStale;
                     bool chunkForce = _forcePositions; // PORT DEVIATION (GUO): ChunkReuse verify
                     chunk.ScreenPositionsStale = false;
@@ -831,9 +939,13 @@ namespace GUO.Game.Scenes
 #if DEBUG
                     ObserveAttributionChunk(chunk,walkMask,built,"walk-begin");
 #endif
+                    splitAt = SplitAt();
                     BeginChunkWalk(chunk, walkMask);
+                    SplitAdd(splitAt, ref GatherBeginMs);
                     WalkChunkTiles(chunk, use_handles, gatherInputs, walkMask);
+                    splitAt = SplitAt();
                     EndChunkWalk(chunk, gatherInputs, landStamp, staticStamp, built, walkMask);
+                    SplitAdd(splitAt, ref GatherEndMs);
                     if (verifyReuse)
                     {
                         // The reused result against a whole walk (lights and queues doubled; verify only).
@@ -847,6 +959,19 @@ namespace GUO.Game.Scenes
                         CompareVisibility(chunk);
                     }
                 }
+            }
+
+            // PORT DEVIATION (GUO): -profile split of Gather. The split blocks
+            // above are the loop's; whatever is left (the list adds, the skip
+            // bookkeeping) is the rest. WidenZ nested in EndChunkWalk is not
+            // taken out of any total.
+            GatherLoopMs = SplitElapsed(loopAt);
+            if (loopAt != 0)
+            {
+                GatherZScanObjects = ChunkZScanObjects - zScanBase;
+                GatherRestMs = Math.Max(0, GatherLoopMs
+                    - (GatherLookupMs + GatherReuseMs + GatherBeginMs + GatherWalkMs
+                       + GatherEndMs + GatherMeshResetMs + GatherPostMs));
             }
 
             _forcePositions = false;
@@ -1357,6 +1482,7 @@ namespace GUO.Game.Scenes
 
             // draw weather
             DrawAmbientParticles(batcher); // PORT DEVIATION (GUO): UO+ opt-in, ADR-0042
+            DrawAtmosphere(batcher); // PORT DEVIATION (GUO): parallel Atmosphere layer
             DrawSpeedClouds(batcher, false); // PORT DEVIATION (GUO): experimental above-cloud view
             DrawSpeedWeather(batcher, renderTargets, matrix, MAX_LAYER_DEPTH - 1); // PORT DEVIATION (GUO): ADR-0048
 

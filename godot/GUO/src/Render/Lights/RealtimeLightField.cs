@@ -25,7 +25,10 @@ namespace GUO.Renderer.Lights
         public const short NoBlock = short.MinValue;
 
         /// <summary>Largest radius in tiles a light may reach.</summary>
-        public const int MaxRadius = 8;
+        // PORT DEVIATION (GUO): raised from 8 to 64 so the Lighting "Light range"
+        // slider can reach 2000% of a light's art radius; the Source ctor clamps
+        // to this, which used to cap the slider near 100%.
+        public const int MaxRadius = 64;
 
         /// <summary>A blocker only blocks light that starts below its top by this many Z.</summary>
         public const int BlockClearance = 3;
@@ -270,7 +273,10 @@ namespace GUO.Renderer.Lights
         /// at least <see cref="BlockerHeight"/> tall; never a door or a window.
         /// </summary>
         public static bool Blocks(bool isWall, bool isImpassable, bool isDoor, bool isWindow, int height)
-            => !isDoor && !isWindow && (isWall || (isImpassable && height >= BlockerHeight));
+            // PORT DEVIATION (GUO, adapted from UOHD2D): a walkable wall (an
+            // arch/doorway/portcullis opening) does not block light; a solid
+            // impassable wall does. Doors and windows already pass.
+            => !isDoor && !isWindow && ((isWall && isImpassable) || (isImpassable && height >= BlockerHeight));
 
         /// <summary>
         /// The ambient for a shard light level, as the classic grey
@@ -583,7 +589,13 @@ namespace GUO.Renderer.Lights
                     bool end = (cx == sx && cy == sy) || (cx == ex && cy == ey);
                     if (!end && _blockTop[i] != NoBlock && _blockTop[i] > limit) return 0f;
 
-                    if (_hTop[i] != NoBlock && _hTop[i] > limit)
+                    // PORT DEVIATION (GUO, adapted from UOHD2D): the light's own
+                    // tile never blocks its local pool. Standing in a doorway,
+                    // the open doorframe's wall lines otherwise cut the candle
+                    // off until the player is fully inside. Whole-tile blockers
+                    // on the source tile are already skipped above.
+                    bool sourceTile = cx == sx && cy == sy;
+                    if (!sourceTile && _hTop[i] != NoBlock && _hTop[i] > limit)
                     {
                         float wy = cy + _hOff[i];
                         if ((ly - wy) * (py - wy) < 0f)
@@ -593,7 +605,7 @@ namespace GUO.Renderer.Lights
                         }
                     }
 
-                    if (_vTop[i] != NoBlock && _vTop[i] > limit)
+                    if (!sourceTile && _vTop[i] != NoBlock && _vTop[i] > limit)
                     {
                         float wx = cx + _vOff[i];
                         if ((lx - wx) * (px - wx) < 0f)

@@ -45,6 +45,31 @@ namespace GUO.Renderer
         /// Manifest entries without it ground exactly like before.
         /// </summary>
         public bool LockZ;
+
+        /// <summary>
+        /// Sub-tile float offset in tiles, applied at bake time (screen px =
+        /// (dx-dy)*22, (dx+dy)*22). MoGe uses this to nudge a replacement onto
+        /// its original art exactly.
+        /// </summary>
+        public float OffsetX;
+        public float OffsetY;
+
+        /// <summary>Client-generated placement: raw single LOD chain, not
+        /// saved to the staged manifest.</summary>
+        public bool RawOnly;
+
+        /// <summary>
+        /// User blob-size multiplier for MoGe gaussians (1 = exact). Fattens
+        /// each gaussian's radii in place (positions untouched) so sparse
+        /// clouds overlap and read solid without changing the cloud shape.
+        /// </summary>
+        public float SizeMult = 1f;
+
+        /// <summary>
+        /// Minimum gaussian alpha 0..1 (0 = no override). Lifts
+        /// see-through gaussians so the cloud reads solid.
+        /// </summary>
+        public float MinAlpha;
     }
 
     /// <summary>

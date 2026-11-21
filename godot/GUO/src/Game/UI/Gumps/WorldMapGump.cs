@@ -1854,6 +1854,29 @@ namespace GUO.Game.UI.Gumps
         /// <summary>
         /// Reload User Markers File after Changes
         /// </summary>
+        // PORT DEVIATION (GUO): append a marker for an arbitrary mobile/tile,
+        // then let the map reload its user file.
+        internal static void AddUserMarker(World world, int x, int y, string name)
+        {
+            try
+            {
+                string map = world.Map?.Index.ToString() ?? "0";
+                string label = string.IsNullOrWhiteSpace(name) ? "Marker" : name.Replace(',', ' ');
+                string csv = $"{x},{y},{map},{label},,blue,3";
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(UserMarkersFilePath));
+                using (var stream = File.Open(UserMarkersFilePath, FileMode.Append, FileAccess.Write, FileShare.Write))
+                using (var writer = new StreamWriter(stream))
+                {
+                    writer.WriteLine(csv);
+                }
+
+                ReloadUserMarkers();
+            }
+            catch
+            {
+            }
+        }
+
         internal static void ReloadUserMarkers()
         {
             var userFile = _markerFiles.FirstOrDefault(f => f.Name == USER_MARKERS_FILE);

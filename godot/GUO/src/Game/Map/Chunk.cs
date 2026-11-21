@@ -15,6 +15,8 @@ namespace GUO.Game.Map
     internal sealed class Chunk
     {
         private static readonly Queue<Chunk> _pool = new Queue<Chunk>();
+        // PORT DEVIATION (GUO): chunk census for -profile.
+        internal static int PoolCount => _pool.Count;
 
         private readonly World _world;
 
@@ -139,10 +141,12 @@ namespace GUO.Game.Map
         public static Chunk Create(World world, int x, int y)
         {
             Chunk c;
+            ChunkMesh.ChunkCreates++; // PORT DEVIATION (GUO): churn census
             if (_pool.Count > 0)
             {
                 c = _pool.Dequeue();
                 c.IsDestroyed = false;
+                ChunkMesh.PoolReused++; // PORT DEVIATION (GUO): chunk churn diagnosis
             }
             else
             {
@@ -279,6 +283,7 @@ namespace GUO.Game.Map
 
         public void AddGameObject(GameObject obj, int x, int y)
         {
+            ChunkMesh.AddCalls++; // PORT DEVIATION (GUO): churn diagnosis
             ObjectsVersion++; DirtyTiles |= 1UL << ((x << 3) | y); // PORT DEVIATION (GUO): ChunkReuse
             Mesh.MarkDirtyIfNeeded(obj);
             obj.RemoveFromTile();
@@ -561,6 +566,7 @@ namespace GUO.Game.Map
             {
                 Mesh.SoftClear();
                 _pool.Enqueue(this);
+                ChunkMesh.PoolEvicted++; // PORT DEVIATION (GUO): chunk churn diagnosis
             }
             else
             {

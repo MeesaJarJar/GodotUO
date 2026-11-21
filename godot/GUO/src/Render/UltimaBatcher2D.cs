@@ -426,6 +426,13 @@ namespace GUO.Renderer
             SetOnAllMaterials(name, value);
         }
 
+        /// <summary>Sets any uniform on every sprite material (the UI pass uses
+        /// it for the pointer light and gump relief).</summary>
+        public void SetGlobalUniform(string name, Variant value)
+        {
+            SetOnAllMaterials(name, value);
+        }
+
         /// <summary>
         /// One StringName per uniform name, made once. SetShaderParameter
         /// takes a StringName, and a C# string handed to it builds a new one
@@ -860,6 +867,17 @@ void fragment() {
         /// </summary>
         public void DrawSplatMesh(ArrayMesh mesh)
         {
+            DrawSplatMesh(mesh, Transform2D.Identity);
+        }
+
+        /// <summary>
+        /// Draws a baked gaussian-splat mesh with an explicit transform: the
+        /// translation rides the canvas item transform (cheap on camera move)
+        /// instead of being baked into the vertex buffer (expensive re-upload
+        /// of every gaussian position).
+        /// </summary>
+        public void DrawSplatMesh(ArrayMesh mesh, Transform2D transform)
+        {
             _orderedWorld?.Reject("splat");
             EnsureStarted();
             SelectSpriteSampler(null);
@@ -867,7 +885,7 @@ void fragment() {
             FlushRun();
             Commands++;
             Count(2, default);
-            CanvasMesh(_current, mesh.GetRid(), Transform2D.Identity, Colors.White, default);
+            CanvasMesh(_current, mesh.GetRid(), transform, Colors.White, default);
         }
 
         /// <summary>
@@ -937,7 +955,10 @@ void fragment() {
                 }
 
                 // PORT DEVIATION (GUO): HD land runs use the chosen HD
-                // filter; native runs keep Nearest.
+                // filter; SuperRes runs use PointClamp (nearest) so adjacent
+                // tiles stay seamless at every zoom (LinearClamp caused an
+                // anti-aliased gap / grid between tiles). Native runs keep
+                // Nearest. Mipmaps still apply for minification.
                 bool wantHd = Arts.Art.IsHdTexture(run.Texture);
                 SamplerState want = wantHd ? Arts.Art.HdSampler(run.Texture) : SamplerState.PointClamp;
                 if (_sampler != want)
@@ -1435,11 +1456,18 @@ void fragment() {
         // Explicit upstream SetSampler barriers retain their original behavior.
         private void SelectSpriteSampler(Texture2D texture)
         {
+            // PORT DEVIATION (GUO): SuperRes uses PointClamp (nearest) so
+            // adjacent sprites/tiles stay seamless at every zoom level.
             bool hd = Configuration.ProfileManager.CurrentProfile?.EnhancedHD == true && Arts.Art.IsHdTexture(texture);
-            if (!hd && !_hdSpriteSampler) return;
+            bool sr = !hd && Configuration.ProfileManager.CurrentProfile?.JarJarSuperRes == true
+                && (Arts.Art.IsSrTexture(texture) || Gumps.Gump.IsSrTexture(texture) || Texmaps.Texmap.IsSrTexture(texture) || GUO.Renderer.Animations.Animations.IsSrTexture(texture));
+            if (!hd && !sr && !_hdSpriteSampler)
+            {
+                return;
+            }
             SamplerState wanted = hd ? Arts.Art.HdSampler(texture) : SamplerState.PointClamp;
             if (_sampler != wanted) SetSampler(wanted);
-            _hdSpriteSampler = hd;
+            _hdSpriteSampler = hd || sr;
         }
 
         /// <summary>Scoped UI transform; clip children inherit it. Pop with ClipEnd.</summary>
@@ -1639,8 +1667,22 @@ void fragment() {
 
         public void DrawShadow(Texture2D texture, Vector2 position, Rectangle sourceRect, bool flip, float depth)
         {
-            float width = sourceRect.Width;
-            float height = sourceRect.Height * 0.5f;
+            DrawShadow(texture, position, sourceRect, flip, depth, 1f);
+        }
+
+        /// <summary>
+        /// Shadow whose slice is in <paramref name="texture"/>'s own pixel
+        /// space and whose quad is sized by <paramref name="scale"/>.
+        /// </summary>
+        /// <remarks>
+        /// PORT DEVIATION (GUO): a SuperRes 4x shadow frame passes its SR slice
+        /// (4x the native rect) with scale 0.25, which lands the quad exactly
+        /// where the native call does. Every existing caller keeps scale 1.
+        /// </remarks>
+        public void DrawShadow(Texture2D texture, Vector2 position, Rectangle sourceRect, bool flip, float depth, float scale)
+        {
+            float width = sourceRect.Width * scale;
+            float height = sourceRect.Height * 0.5f * scale;
             float translatedY = position.Y + height - 10;
             float ratio = height / width;
 
@@ -1678,19 +1720,45 @@ void fragment() {
             float depth
         )
         {
-            float h03 = sourceRect.Height * mod.X;
-            float h06 = sourceRect.Height * mod.Y;
-            float h09 = sourceRect.Height * mod.Z;
+            DrawCharacterSitted(texture, position, sourceRect, mod, hue, flip, depth, 1f);
+        }
+
+        /// <summary>
+        /// Sitted character whose slice is in <paramref name="texture"/>'s own
+        /// pixel space and whose quads are sized by <paramref name="scale"/>.
+        /// </summary>
+        /// <remarks>
+        /// PORT DEVIATION (GUO): a SuperRes 4x frame passes its SR slice (4x the
+        /// native rect) with scale 0.25. Every split below is a ratio of the
+        /// source height, so the scaled quad cuts at the same native rows and
+        /// the result matches the native call. Every existing caller keeps
+        /// scale 1.
+        /// </remarks>
+        public void DrawCharacterSitted
+        (
+            Texture2D texture,
+            Vector2 position,
+            Rectangle sourceRect,
+            Vector3 mod,
+            Vector3 hue,
+            bool flip,
+            float depth,
+            float scale
+        )
+        {
+            float h03 = sourceRect.Height * scale * mod.X;
+            float h06 = sourceRect.Height * scale * mod.Y;
+            float h09 = sourceRect.Height * scale * mod.Z;
 
             float sittingOffset = flip ? -8.0f : 8.0f;
 
-            float width = sourceRect.Width;
-            float widthOffset = sourceRect.Width + sittingOffset;
+            float width = sourceRect.Width * scale;
+            float widthOffset = width + sittingOffset;
 
             if (mod.X != 0.0f)
             {
                 DrawSittedSection(
-                    texture, ref sourceRect, ref hue, flip, depth, mod.X,
+                    texture, ref sourceRect, ref hue, flip, depth, mod.X, scale,
                     position.X + sittingOffset, position.Y,
                     position.X + widthOffset, position.Y,
                     position.X + sittingOffset, position.Y + h03,
@@ -1701,7 +1769,7 @@ void fragment() {
             if (mod.Y != 0.0f)
             {
                 DrawSittedSection(
-                    texture, ref sourceRect, ref hue, flip, depth, mod.Y,
+                    texture, ref sourceRect, ref hue, flip, depth, mod.Y, scale,
                     position.X + sittingOffset, position.Y + h03,
                     position.X + widthOffset, position.Y + h03,
                     position.X, position.Y + h06,
@@ -1712,7 +1780,7 @@ void fragment() {
             if (mod.Z != 0.0f)
             {
                 DrawSittedSection(
-                    texture, ref sourceRect, ref hue, flip, depth, mod.Z,
+                    texture, ref sourceRect, ref hue, flip, depth, mod.Z, scale,
                     position.X, position.Y + h06,
                     position.X + width, position.Y + h06,
                     position.X, position.Y + h09,
@@ -1728,6 +1796,7 @@ void fragment() {
             bool flip,
             float depth,
             float modValue,
+            float scale,
             float x0, float y0,
             float x1, float y1,
             float x2, float y2,
@@ -1742,9 +1811,11 @@ void fragment() {
             CalculateHalfPixelUVs(sourceRect, WidthOf(texture), HeightOf(texture),
                 out float sourceX, out float sourceY, out float sourceW, out float sourceH);
 
+            // uvYOffset is in native pixels; texture pixels per native pixel
+            // is 1/scale, so a 4x slice shifts four times as far.
             float invH = 1f / HeightOf(texture);
-            sourceY += uvYOffset * invH;
-            sourceH -= uvYOffset * invH;
+            sourceY += uvYOffset / scale * invH;
+            sourceH -= uvYOffset / scale * invH;
 
             byte effects = (byte)((flip ? SpriteEffects.FlipHorizontally : SpriteEffects.None) & (SpriteEffects)0x03);
 

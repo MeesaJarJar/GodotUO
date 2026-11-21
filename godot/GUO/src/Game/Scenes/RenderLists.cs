@@ -231,6 +231,19 @@ namespace GUO.Game.Scenes
 
         private void CoverFromBelow(GameObject obj, float depth, bool forceCanvas = false)
         {
+            long coverStart = GUO.Utility.RuntimeTimings.Now();
+            try
+            {
+                CoverFromBelowInner(obj, depth, forceCanvas);
+            }
+            finally
+            {
+                GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.CoverSeek, coverStart);
+            }
+        }
+
+        private void CoverFromBelowInner(GameObject obj, float depth, bool forceCanvas)
+        {
             // Only what upstream draws at depth + 0.5, the same as land.
             // Mobiles and effects draw at + 1 there, a half nearer than this
             // sort puts them, so land in front of one by less than that half
@@ -986,6 +999,9 @@ namespace GUO.Game.Scenes
             {
                 ref readonly Drawable next = ref span[DepthKey.Seq(_keys[i])];
                 batcher.BeginOrderedGroup(next.Seq + 1);
+                // PORT DEVIATION (GUO): diagnostic histogram for -lightstats.
+                if (GUO.Game.Scenes.StaticDrawStats.Enabled && next.Object is Static sGraph)
+                    GUO.Game.Scenes.StaticDrawStats.Count(sGraph.Graphic, GUO.Time.Ticks);
                 if (capturing)
                 {
                     batcher.CaptureDepthAbs = _gpuDepthAbs[i];
@@ -1007,7 +1023,14 @@ namespace GUO.Game.Scenes
                 // PORT DEVIATION (GUO): whose pixels these are, for the
                 // post-processing id buffer (ADR-0023); land here covers, so it
                 // paints background. Read only while an id pass is on.
-                batcher.CurrentObjectId = next.Object is Land ? -1 : Renderer.PostFx.PostFxIds.Of(next.Object);
+                long postFxAt = GUO.Utility.RuntimeTimings.Now();
+                // PORT DEVIATION (GUO): the id mirror only claims pixels when a
+                // post-FX pass wants them (ADR-0023). With it off (Classic look),
+                // PostFxIds.Of is written per object and never read; skip it.
+                batcher.CurrentObjectId = !batcher.Mirroring
+                    ? 0
+                    : next.Object is Land ? -1 : Renderer.PostFx.PostFxIds.Of(next.Object);
+                GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.PostFxId, postFxAt);
                 // PORT DEVIATION (GUO): ADR-0048, per-occurrence side channel.
                 if (Renderer.SpeedMode.SpeedModeDebug.Active)
                     batcher.OrderedSurface = Renderer.SpeedMode.SurfaceRow.For(next.Object);
@@ -1016,13 +1039,19 @@ namespace GUO.Game.Scenes
                 if (next.Mesh != null)
                 {
                     if (next.Object.Z <= maxGroundZ)
+                    {
+                        long meshAt = GUO.Utility.RuntimeTimings.Now();
                         done += batcher.DrawStaticMeshSprite(next.Mesh, next.Object.MeshSpriteIndex, _meshOffsetX, _meshOffsetY);
+                        GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.MeshSprite, meshAt);
+                    }
                     continue;
                 }
 
                 if (next.Object is Land land && _coverStamp.Marked(land.CoverStamp))
                 {
+                    long coverAt = GUO.Utility.RuntimeTimings.Now();
                     done += DrawCovering(batcher, land, next.Depth);
+                    GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.CoverDraw, coverAt);
                     continue;
                 }
 
@@ -1031,12 +1060,14 @@ namespace GUO.Game.Scenes
                     if (next.Object.Z <= maxGroundZ)
                     {
                         Mobile.Pass = next.Pass;
+                        long spriteAt = GUO.Utility.RuntimeTimings.Now();
                         bool drawn = next.Object.Draw(
                             batcher,
                             next.Object.RealScreenPosition.X,
                             next.Object.RealScreenPosition.Y,
                             next.Pass == Mobile.DrawPass.Body ? next.Depth - 0.5f : next.Depth
                         );
+                        GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.SpriteDraw, spriteAt);
                         Mobile.Pass = Mobile.DrawPass.All;
 
                         if (drawn && next.Pass == Mobile.DrawPass.Body)
@@ -1048,15 +1079,20 @@ namespace GUO.Game.Scenes
                     continue;
                 }
 
-                if (next.Object.Z <= maxGroundZ
-                    && next.Object.Draw(
+                if (next.Object.Z <= maxGroundZ)
+                {
+                    long spriteAt = GUO.Utility.RuntimeTimings.Now();
+                    bool drawn = next.Object.Draw(
                         batcher,
                         next.Object.RealScreenPosition.X,
                         next.Object.RealScreenPosition.Y,
                         next.Depth
-                    ))
-                {
-                    done++;
+                    );
+                    GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.SpriteDraw, spriteAt);
+                    if (drawn)
+                    {
+                        done++;
+                    }
                 }
             }
 
@@ -1143,8 +1179,11 @@ namespace GUO.Game.Scenes
                 {
                     float depth = obj.CalculateDepthZ();
                     batcher.OrderedDepth = depth; // ADR-0044
-                    // PORT DEVIATION (GUO): the id buffer (ADR-0023); first-drawn land is background.
-                    batcher.CurrentObjectId = obj is Land ? 0 : Renderer.PostFx.PostFxIds.Of(obj);
+                    // PORT DEVIATION (GUO): the id buffer (ADR-0023); first-drawn land is
+                    // background. Skipped entirely when nothing claims id_tex.
+                    batcher.CurrentObjectId = !batcher.Mirroring
+                        ? 0
+                        : obj is Land ? 0 : Renderer.PostFx.PostFxIds.Of(obj);
 
                     if (obj.Draw(batcher, obj.RealScreenPosition.X, obj.RealScreenPosition.Y, depth))
                     {

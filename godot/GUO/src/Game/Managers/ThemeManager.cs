@@ -214,6 +214,12 @@ namespace GUO.Game.Managers
                 return;
             }
 
+            // PORT DEVIATION (GUO): only a chunk whose art actually changed is
+            // rebuilt. This used to dirty every used chunk unconditionally, so
+            // one theme application re-meshed the whole resident world (729-2472
+            // chunks at wide zoom). Objects that resolve lazily per draw are not
+            // affected: ResolveTheme still runs before a view draws.
+            ReapplyCalls++;
             foreach (var chunk in world.Map.GetUsedChunks())
             {
                 if (chunk == null)
@@ -221,20 +227,32 @@ namespace GUO.Game.Managers
                     continue;
                 }
 
+                bool changed = false;
                 for (int x = 0; x < 8; x++)
                 {
                     for (int y = 0; y < 8; y++)
                     {
                         for (GameObjects.GameObject o = chunk.GetHeadObject(x, y); o != null; o = o.TNext)
                         {
+                            ushort before = o.Graphic;
                             o.UpdateGraphicBySeason();
+                            if (o.Graphic != before)
+                            {
+                                changed = true;
+                            }
                         }
                     }
                 }
 
-                chunk.Mesh.IsDirty = true;
+                if (changed)
+                {
+                    chunk.Mesh.IsDirty = true;
+                }
             }
         }
+
+        // PORT DEVIATION (GUO): theme re-apply churn, shown by -profile.
+        internal static long ReapplyCalls;
 
         /// <summary>Whether any active theme skins statics with splats (the per-frame walk skips without it).</summary>
         public static bool HasSplatSkins

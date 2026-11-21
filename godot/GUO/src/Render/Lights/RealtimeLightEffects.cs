@@ -37,6 +37,9 @@ namespace GUO.Renderer.Lights
         {
             public int Handle;
             public int X, Y, Z, Radius;
+            // Sub-tile offset: the pointer light moves continuously instead of
+            // stepping a whole tile at a time. Reach and cache stay tile-keyed.
+            public float OffsetX, OffsetY;
             public Color Color;
             public float Energy;
             public LightCurve Curve;
@@ -48,6 +51,35 @@ namespace GUO.Renderer.Lights
         private static readonly Entry[] _entries = new Entry[MaxLights];
         private static int _count;
         private static int _nextHandle = 1;
+
+        // PORT DEVIATION (GUO): one persistent pointer light, replaced in place
+        // each frame. Adding temporary lights made it fade in and out
+        // repeatedly, which read as flicker.
+        private static Entry _cursor;
+        private static bool _cursorOn;
+
+        public static void SetCursor(float x, float y, int z, int radius, Color color,
+            LightCurve curve = LightCurve.E, float energy = RealtimeLightField.Energy)
+        {
+            // PORT DEVIATION (GUO): tile plus fraction, so the pool follows the
+            // pointer smoothly instead of snapping one tile at a time.
+            int ix = (int)MathF.Floor(x), iy = (int)MathF.Floor(y);
+            _cursor = new Entry
+            {
+                X = ix, Y = iy, Z = z, Radius = radius, Color = color,
+                OffsetX = x - ix, OffsetY = y - iy,
+                Curve = curve, Energy = energy, Start = 0, End = uint.MaxValue
+            };
+            _cursorOn = true;
+        }
+
+        public static void ClearCursor() => _cursorOn = false;
+
+        // PORT DEVIATION (GUO): -lightstats readout for the pointer light.
+        internal static bool CursorOn => _cursorOn;
+        internal static float CursorX => _cursor.X + _cursor.OffsetX;
+        internal static float CursorY => _cursor.Y + _cursor.OffsetY;
+        internal static int CursorRadius => _cursor.Radius;
 
         /// <summary>Live temporary lights (expired ones are dropped when the field reads them).</summary>
         public static int Count => _count;
@@ -178,7 +210,26 @@ namespace GUO.Renderer.Lights
                 ref Entry e = ref _entries[i];
                 float energy = e.Energy * Strength(in e, now);
                 if (energy <= 0f) continue;
-                into[start + n++] = new RealtimeLightField.Source(e.X, e.Y, e.Z, e.Radius, e.Color, curve: e.Curve, energy: energy);
+                float fadeIn = Math.Clamp((now - e.Start) / 1000f, 0f, 1f);
+                into[start + n++] = new RealtimeLightField.Source(e.X, e.Y, e.Z, e.Radius, e.Color, curve: e.Curve, energy: energy * fadeIn);
+            }
+
+            if (_cursorOn && start + n < end)
+            {
+                // PORT DEVIATION (GUO): the pointer light is the only light whose
+                // tile changes continuously, and every new tile allocates a new
+                // reach texture. Sweeping the mouse across the screen built dozens
+                // of them per second (and hit the 512-entry cache flush), which is
+                // why moving the pointer alone halved the frame rate. The reach key
+                // is snapped to a 2-tile block; the fractional remainder rides in
+                // the offsets, so the pool still follows the cursor exactly.
+                float fx = _cursor.X + _cursor.OffsetX;
+                float fy = _cursor.Y + _cursor.OffsetY;
+                int sx = (int)MathF.Floor(fx * 0.5f) * 2;
+                int sy = (int)MathF.Floor(fy * 0.5f) * 2;
+                into[start + n++] = new RealtimeLightField.Source(sx, sy, _cursor.Z,
+                    _cursor.Radius, _cursor.Color, fx - sx, fy - sy,
+                    curve: _cursor.Curve, energy: _cursor.Energy);
             }
 
             return n;

@@ -107,6 +107,20 @@ internal sealed class LightPresentationPassRd : IDisposable
     {
         if (!resource.IsValid) throw new InvalidOperationException("Cannot allocate light presentation resources.");
     }
+
+    /// <summary>
+    /// The published target is now owned by the caller's Texture2Drd wrapper;
+    /// forget it so Dispose()/EnsureResources cannot free the same RID again.
+    /// </summary>
+    internal void DetachTarget()
+    {
+        if (_rd == null) return;
+        FreeSet();
+        Free(ref _pipeline);
+        Free(ref _framebuffer);
+        _target = default;
+        _size = default;
+    }
     private void Free(ref Rid resource)
     {
         if (resource.IsValid) _rd.FreeRid(resource);

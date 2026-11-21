@@ -95,6 +95,11 @@ namespace GUO.Renderer
         // PORT DEVIATION (GUO): ADR-0046 metadata; no change to MeshQuad.
         internal uint[] SurfaceData = new uint[INITIAL_CAPACITY];
         public int ContentStamp;
+        // PORT DEVIATION (GUO): ADR-0046 surface rows (a roof receiver's light
+        // data) change without any geometry change. The resident compares this
+        // stamp too, so a roof refresh repacks its copy without invalidating the
+        // light and shadow grids, which hash ContentStamp.
+        public int SurfaceStamp;
 
         // Per-frame visibility filtering
         public bool[] Visible = new bool[INITIAL_CAPACITY];
@@ -211,7 +216,12 @@ namespace GUO.Renderer
                 Array.Resize(ref _alphaDirtyIndices, _alphaDirtyIndices.Length * 2);
             _alphaDirtyIndices[_alphaDirtyCount++] = index;
 
-            MarkVertexDirty();
+            // PORT DEVIATION (GUO): this runs once per visible object per frame.
+            // Bumping ContentStamp here made the light grid's content hash change
+            // every frame, so the grid rebuilt and every light's reach map was
+            // recomputed (~44 ms per 200 ms window, periodic 30 ms hitches).
+            // Visibility is runtime state: VisibilityStamp already covers it.
+            _alphaDirty = true;
         }
 
         /// <summary>

@@ -3,6 +3,7 @@
 using System;
 using System.Runtime.InteropServices;
 using GUO.Assets;
+using GUO.Renderer.Lights;
 
 namespace GUO.Renderer.SpeedMode.Shadows;
 
@@ -53,6 +54,10 @@ internal sealed class WallShadowGrid
     internal static bool Accepts(TileFlag flags,int height,string name,bool foliageOnTile)
     {
         if (TreeRule(flags,name,foliageOnTile)!=null) return false;
+        // PORT DEVIATION (GUO): arrow loops carry the Window flag but are solid
+        // wall pieces for light; keep them in the shadow grid.
+        if ((flags & TileFlag.Window)!=0 && LightOpenings.IsArrowLoop(name))
+            flags &= ~TileFlag.Window;
         const TileFlag excluded=TileFlag.Foliage | TileFlag.Roof | TileFlag.Surface |
             TileFlag.Bridge | TileFlag.Door | TileFlag.Window | TileFlag.LightSource |
             TileFlag.Background | TileFlag.Translucent;

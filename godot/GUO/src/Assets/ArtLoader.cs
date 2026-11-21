@@ -32,6 +32,29 @@ namespace GUO.Assets
 
         private readonly Dictionary<int, string> _ourLand = new Dictionary<int, string>();
 
+        // PORT DEVIATION (GUO): offline pre-baked DLSS5 static-art PNG
+        // overrides, keyed by decimal graphic id (DLSS/Statics/<id>.png).
+        // Land tiles are never baked; loaded/drawn only, never inferred.
+        private readonly Dictionary<int, string> _dlssStatics = new();
+
+        // PORT DEVIATION (GUO): offline normal-map PNGs (Normals/Statics,
+        // Normals/Land), keyed by decimal graphic id, produced by
+        // tools/normalmap_bake. Scaffold seam only: the resolvers expose them;
+        // no shader consumes them yet (the speed-mode G-buffer has no art UV).
+        private readonly Dictionary<int, string> _normalStatics = new();
+        private readonly Dictionary<int, string> _normalLand = new();
+
+        /// <summary>Path of an offline pre-baked DLSS5 static PNG, if present.</summary>
+        public bool TryGetDlssPath(ushort graphic, out string path)
+            => _dlssStatics.TryGetValue((int)graphic, out path);
+
+        /// <summary>Path of an offline normal-map PNG, if present.</summary>
+        public bool TryGetNormalPath(bool isLand, ushort graphic, out string path)
+        {
+            var dict = isLand ? _normalLand : _normalStatics;
+            return dict.TryGetValue((int)graphic, out path);
+        }
+
         public ArtLoader(UOFileManager fileManager) : base(fileManager)
         {
         }
@@ -107,6 +130,9 @@ namespace GUO.Assets
         {
             _ourStatics.Clear();
             _ourLand.Clear();
+            _dlssStatics.Clear();
+            _normalStatics.Clear();
+            _normalLand.Clear();
 
             // Two folders and not one, keyed by the numbers a shard author actually types - the
             // item id a `new Item(0x2818)` uses, and the land tile id. The archive's own indexing
@@ -126,9 +152,45 @@ namespace GUO.Assets
             Gather(Path.Combine(FileManager.BasePath, "Art", "Land"),
                    _ourLand, MAX_LAND_DATA_INDEX_COUNT, false);
 
+            // PORT DEVIATION (GUO): offline pre-baked DLSS5 static PNGs, made by
+            // tools/dlss5_bake. Native size, alpha preserved, drawn 1:1 with
+            // nearest sampling; land is never baked. Never written to the install.
+            GatherPng(Path.Combine(over, "DLSS", "Statics"),
+                      _dlssStatics, MAX_STATIC_DATA_INDEX_COUNT - MAX_LAND_DATA_INDEX_COUNT);
+
+            // PORT DEVIATION (GUO): offline normal-map PNGs (Normals/Statics,
+            // Normals/Land), produced by tools/normalmap_bake. Native size,
+            // alpha preserved; consumed by the speed-mode lighting pass.
+            GatherPng(Path.Combine(over, "Normals", "Statics"),
+                      _normalStatics, MAX_STATIC_DATA_INDEX_COUNT - MAX_LAND_DATA_INDEX_COUNT);
+            GatherPng(Path.Combine(over, "Normals", "Land"),
+                      _normalLand, MAX_LAND_DATA_INDEX_COUNT);
+
             if (_ourStatics.Count > 0 || _ourLand.Count > 0)
             {
                 Log.Trace($"{_ourStatics.Count} static(s) and {_ourLand.Count} land tile(s) of our own");
+            }
+
+            if (_dlssStatics.Count > 0)
+            {
+                Log.Trace($"{_dlssStatics.Count} static(s) of DLSS bake");
+            }
+        }
+
+        private static void GatherPng(string folder, Dictionary<int, string> into, int limit)
+        {
+            if (!Directory.Exists(folder))
+            {
+                return;
+            }
+
+            foreach (string path in Directory.EnumerateFiles(folder, "*.png"))
+            {
+                if (int.TryParse(Path.GetFileNameWithoutExtension(path), out int id)
+                    && id >= 0 && id < limit)
+                {
+                    into[id] = path;
+                }
             }
         }
 

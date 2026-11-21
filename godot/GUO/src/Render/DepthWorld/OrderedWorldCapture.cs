@@ -276,6 +276,21 @@ internal sealed partial class OrderedWorldCapture : IDisposable
         Transform2D? local = null, Rect2 destination = default, Rect2 source = default,
         OrderedWorldRecords.Record record = null)
     {
+        long at = GUO.Utility.RuntimeTimings.Now();
+        try
+        {
+            return QuadInner(texture, q, offset, meshColor, rectangle, local, destination, source, record);
+        }
+        finally
+        {
+            GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.Quad, at);
+        }
+    }
+
+    private bool QuadInner(Texture2D texture, in MeshQuad q, Vector2 offset, bool meshColor, bool rectangle = false,
+        Transform2D? local = null, Rect2 destination = default, Rect2 source = default,
+        OrderedWorldRecords.Record record = null)
+    {
         if (!Recording || _unsupported != null) return false;
         if (texture == null) { Reject("missing texture"); return false; }
         // A sprite's four corners share one hue: test and encode it once.
@@ -373,6 +388,7 @@ internal sealed partial class OrderedWorldCapture : IDisposable
         if (!Deferring || Resident == null) return false;
         _cameraX = cameraX; _cameraY = cameraY; _maxGroundZ = maxGroundZ;
         int admitted = 0;
+        long addStart = GUO.Utility.RuntimeTimings.Now();
         foreach (var chunk in chunks)
         {
             if (admitted++ == InjectResidentFailureAfter) { Reject("injected resident admission"); return false; }
@@ -385,7 +401,10 @@ internal sealed partial class OrderedWorldCapture : IDisposable
                 return false;
             }
         }
+        GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.ResidentAdd, addStart);
+        long mergeStart = GUO.Utility.RuntimeTimings.Now();
         Resident.Merge();
+        GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.ResidentMerge, mergeStart);
         return true;
     }
 
@@ -522,18 +541,26 @@ internal sealed partial class OrderedWorldCapture : IDisposable
                 _device.InitializeRT(size, _vertexSource, _fragmentSource, _residentVertexSource);
             }
             if (InjectFailure == 1) throw new InvalidOperationException("injected before upload");
+            long rtStart = GUO.Utility.RuntimeTimings.Now();
             _device.RenderRT(CollectionsMarshal.AsSpan(_occurrences), CollectionsMarshal.AsSpan(_dynamic),
                 CollectionsMarshal.AsSpan(_states), CollectionsMarshal.AsSpan(_segments), _textureRuns, _push, true,
                 RecoverCanvas != null ? Resident : null, _cameraX, _cameraY, _maxGroundZ, Math.Max(0, _landEnd));
+            GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.ResidentRender, rtStart);
             if (_speedMode && RecoverCanvas != null)
+            {
+                long surfaceStart = GUO.Utility.RuntimeTimings.Now();
                 _device.RenderSurfaceRT(CollectionsMarshal.AsSpan(_surfaceRows), CollectionsMarshal.AsSpan(_segments),
                     _push, Resident, _cameraX, _cameraY, _maxGroundZ, Math.Max(0, _landEnd), SurfaceOrigin);
+                GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.SurfaceRT, surfaceStart);
+            }
             else _device.DisableSurfaceRT();
             if(SpeedLights!=null && _device.SurfaceReady)
             {
                 try {
                     if(InjectSpeedLightFailure) throw new InvalidOperationException("injected speed light failure");
+                    long lightsStart = GUO.Utility.RuntimeTimings.Now();
                     _device.RenderLightsRT(SpeedLights); _device.RenderSoftenRT(SpeedLights);
+                    GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.LightsRT, lightsStart);
                     SpeedLights.BindLightTarget?.Invoke(SpeedLights.Batcher,_device.SpeedLightTexture,
                         new Vector4(0,0,_device.Size.X,_device.Size.Y),SpeedLights.Ambient);
                 }

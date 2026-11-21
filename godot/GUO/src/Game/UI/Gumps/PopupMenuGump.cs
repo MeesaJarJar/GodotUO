@@ -1,6 +1,8 @@
 ﻿// SPDX-License-Identifier: BSD-2-Clause
 
 using GUO.Game.Data;
+using GUO.Game.GameObjects;
+using GUO.Game.Managers;
 using GUO.Game.UI.Controls;
 using GUO.Input;
 using GUO.Assets;
@@ -12,6 +14,9 @@ namespace GUO.Game.UI.Gumps
     {
         private ushort _selectedItem;
         private readonly PopupMenuData _data;
+        // PORT DEVIATION (GUO): client-side entries (0 = shard entry).
+        private int _clientAction;
+        private MobileHistoryGump _history;
 
         public PopupMenuGump(World world, PopupMenuData data) : base(world, 0, 0)
         {
@@ -97,6 +102,86 @@ namespace GUO.Game.UI.Gumps
 
             width += 20;
 
+            // PORT DEVIATION (GUO): our own entries after the shard's menu.
+            {
+                Label historyLabel = new Label("History", true, 0x0481, font: 1)
+                {
+                    X = 10,
+                    Y = offsetY
+                };
+                HitBox historyBox = new HitBox(10, offsetY, historyLabel.Width, historyLabel.Height)
+                {
+                    Tag = -1
+                };
+                historyBox.MouseEnter += (_, _) =>
+                {
+                    _clientAction = 1;
+                    ShowHistory();
+                };
+                historyBox.MouseExit += (_, _) =>
+                {
+                    _clientAction = 0;
+                    HideHistory();
+                };
+                Add(historyBox);
+                Add(historyLabel);
+                offsetY += historyLabel.Height;
+                height += historyLabel.Height;
+
+                if (width < historyLabel.Width + 20)
+                {
+                    width = historyLabel.Width + 20;
+                }
+            }
+
+            // PORT DEVIATION (GUO): the client submenu entry.
+            {
+                Label clientLabel = new Label("Client...", true, 0x0481, font: 1)
+                {
+                    X = 10,
+                    Y = offsetY
+                };
+                HitBox clientBox = new HitBox(10, offsetY, clientLabel.Width, clientLabel.Height)
+                {
+                    Tag = -2
+                };
+                clientBox.MouseEnter += (_, _) => _clientAction = 2;
+                clientBox.MouseExit += (_, _) => _clientAction = 0;
+                Add(clientBox);
+                Add(clientLabel);
+                offsetY += clientLabel.Height;
+                height += clientLabel.Height;
+
+                if (width < clientLabel.Width + 20)
+                {
+                    width = clientLabel.Width + 20;
+                }
+            }
+
+            // PORT DEVIATION (GUO): shard admin commands.
+            {
+                Label adminLabel = new Label("Admin...", true, 0x0021, font: 1)
+                {
+                    X = 10,
+                    Y = offsetY
+                };
+                HitBox adminBox = new HitBox(10, offsetY, adminLabel.Width, adminLabel.Height)
+                {
+                    Tag = -3
+                };
+                adminBox.MouseEnter += (_, _) => _clientAction = 3;
+                adminBox.MouseExit += (_, _) => _clientAction = 0;
+                Add(adminBox);
+                Add(adminLabel);
+                offsetY += adminLabel.Height;
+                height += adminLabel.Height;
+
+                if (width < adminLabel.Width + 20)
+                {
+                    width = adminLabel.Width + 20;
+                }
+            }
+
             if (height <= 10 || width <= 20)
             {
                 Dispose();
@@ -113,11 +198,55 @@ namespace GUO.Game.UI.Gumps
             }
         }
 
+        private void ShowHistory()
+        {
+            HideHistory();
+            Mobile mob = World.Mobiles.Get(_data.Serial);
+            _history = new MobileHistoryGump(World, _data.Serial, mob?.Name ?? "mobile");
+            UIManager.Add(_history);
+        }
+
+        private void HideHistory()
+        {
+            if (_history != null && !_history.IsDisposed)
+            {
+                _history.Dispose();
+            }
+
+            _history = null;
+        }
+
+        public override void Dispose()
+        {
+            HideHistory();
+            base.Dispose();
+        }
+
         protected override void OnMouseUp(int x, int y, MouseButtonType button)
         {
             if (button == MouseButtonType.Left)
             {
-                GameActions.ResponsePopupMenu(_data.Serial, _selectedItem);
+                if (_clientAction == 2)
+                {
+                    uint serial = _data.Serial;
+                    Dispose();
+                    MobileClientMenu.Show(World, serial);
+                    return;
+                }
+
+                if (_clientAction == 3)
+                {
+                    uint serial = _data.Serial;
+                    Dispose();
+                    AdminMenu.Show(World, serial);
+                    return;
+                }
+
+                if (_clientAction == 0)
+                {
+                    GameActions.ResponsePopupMenu(_data.Serial, _selectedItem);
+                }
+
                 Dispose();
             }
         }

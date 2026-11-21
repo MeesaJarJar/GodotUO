@@ -1,7 +1,9 @@
 using GUO.Compat;
+using GUO.Assets;
+using GUO.Configuration;
+using GUO.Renderer.SuperRes;
 using System;
 using System.Runtime.CompilerServices;
-using GUO.Assets;
 
 namespace GUO.Renderer.Animations
 {
@@ -17,6 +19,43 @@ namespace GUO.Renderer.Animations
         private AnimationDirection[][][] _cache;
         // GUO addition: pack frames share the standard atlas and pixel picker.
         private readonly System.Collections.Generic.Dictionary<(ushort, byte, byte), SpriteInfo[]> _packFrames = new();
+
+        // PORT DEVIATION (GUO): SuperRes 4x for animation frames. LRU-capped;
+        // gated by Profile.JarJarSuperRes. Worker fills the disk cache; on a
+        // miss TryGetSrFrame returns false so draws stay native.
+        private sealed class SrEntry
+        {
+            public Texture2D Texture;
+            public int SrW;
+            public int SrH;
+            public int NativeW;
+            public int NativeH;
+            public int Tick;
+        }
+
+        private readonly System.Collections.Generic.Dictionary<ulong, SrEntry> _srCache =
+            new System.Collections.Generic.Dictionary<ulong, SrEntry>();
+        private int _srTick;
+        private const int SrCacheCap = 512;
+        private static readonly System.Collections.Generic.HashSet<Texture2D> _srTextures =
+            new System.Collections.Generic.HashSet<Texture2D>();
+
+        public static bool IsSrTexture(Texture2D texture)
+        {
+            return texture != null && _srTextures.Contains(texture);
+        }
+
+        public void RefreshAllSR()
+        {
+            foreach (var kv in _srCache)
+            {
+                try { _srTextures.Remove(kv.Value.Texture); } catch { }
+            }
+            _srCache.Clear();
+            try { SuperRes.SrRequestQueue.Clear(); } catch { }
+        }
+
+        public int SrCachedCount => _srCache.Count;
 
         // PORT DEVIATION (GUO): no GraphicsDevice; the atlas is created without one.
         public Animations(AnimationsLoader animationLoader)
@@ -275,6 +314,22 @@ namespace GUO.Renderer.Animations
                         _picker.Set(key, frame.Width, frame.Height, frame.Pixels);
                         sprites[i].Center.X = frame.CenterX; sprites[i].Center.Y = frame.CenterY;
                         sprites[i].Texture = _atlas.AddSprite(frame.Pixels.AsSpan(), frame.Width, frame.Height, out sprites[i].UV);
+                        sprites[i].SrKey = key;
+
+                        try
+                        {
+                            if (frame.Width > 0 && frame.Height > 0 && frame.Pixels != null && frame.Pixels.Length >= frame.Width * frame.Height)
+                            {
+                                uint[] copy = (uint[])frame.Pixels.Clone();
+                                SuperRes.SrRequestQueue.Enqueue(
+                                    SuperRes.SrKind.Animation, 0,
+                                    frame.Width, frame.Height, copy, key);
+                                SuperRes.SrWorker.EnsureStarted();
+                            }
+                        }
+                        catch
+                        {
+                        }
                     }
                     _packFrames.Add(packKey, sprites);
                 }
@@ -421,10 +476,187 @@ namespace GUO.Renderer.Animations
                         frame.Height,
                         out spriteInfo.UV
                     );
+                    spriteInfo.SrKey = key;
+
+                    // PORT DEVIATION (GUO): SuperRes 4x enqueue (mobile frames).
+                    // Enqueue once, on first load, while we still have pixels.
+                    try
+                    {
+                        if (frame.Width > 0 && frame.Height > 0 && frame.Pixels != null && frame.Pixels.Length >= frame.Width * frame.Height)
+                        {
+                            uint[] copy = (uint[])frame.Pixels.Clone();
+                            SuperRes.SrRequestQueue.Enqueue(
+                                SuperRes.SrKind.Animation, 0,
+                                frame.Width, frame.Height, copy, key);
+                            SuperRes.SrWorker.EnsureStarted();
+                        }
+                    }
+                    catch
+                    {
+                    }
                 }
             }
 
             return animDir.SpriteInfos.AsSpan(0, animDir.FrameCount);
+        }
+
+        /// <summary>
+        /// Computes the frame key used for the SR cache / disk file. Mirrors
+        /// the key the pixel picker uses so frames are uniquely identified.
+        /// </summary>
+        public static ulong GetFrameKey(ushort id, byte action, byte dir, int frame, bool uop)
+        {
+            uint keyUpper = (uint)((action | (dir << 8) | ((uop ? 1 : 0) << 16)));
+            uint keyLower = (uint)((id | (frame << 16)));
+            return (keyLower | ((ulong)keyUpper << 32));
+        }
+
+        /// <summary>
+        /// SuperRes 4x resolver for animation frames. Returns the SR texture
+        /// plus its full-rect UV and the native footprint. False means draw
+        /// native (or not yet cached: the worker fills the disk cache lazily).
+        /// Gated by Profile.JarJarSuperRes.
+        /// </summary>
+        public bool TryGetSrFrame(ulong frameKey, int nativeW, int nativeH, uint[] nativePixels,
+            out Texture2D texture, out Rectangle srUv, out int srNativeW, out int srNativeH)
+        {
+            texture = null;
+            srUv = default;
+            srNativeW = nativeW;
+            srNativeH = nativeH;
+
+            try
+            {
+                if (Configuration.ProfileManager.CurrentProfile?.JarJarSuperRes != true)
+                {
+                    return false;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (_srCache.TryGetValue(frameKey, out SrEntry cached))
+            {
+                cached.Tick = ++_srTick;
+                texture = cached.Texture;
+                srUv = new Rectangle(0, 0, cached.SrW, cached.SrH);
+                srNativeW = cached.NativeW;
+                srNativeH = cached.NativeH;
+                return texture != null;
+            }
+
+            string path = System.IO.Path.Combine(
+                ArtLoader.OverrideDir(), "SR4x", "Animations", frameKey + ".png");
+            if (!System.IO.File.Exists(path))
+            {
+                // Enqueue native pixels for upscaling (taken here; worker
+                // never touches loaders).
+                if (nativePixels != null && nativeW > 0 && nativeH > 0)
+                {
+                    SuperRes.SrRequestQueue.Enqueue(
+                        SuperRes.SrKind.Animation, 0, nativeW, nativeH, nativePixels, frameKey);
+                    SuperRes.SrWorker.EnsureStarted();
+                }
+                return false;
+            }
+
+            byte[] bytes;
+            try
+            {
+                bytes = System.IO.File.ReadAllBytes(path);
+            }
+            catch
+            {
+                return false;
+            }
+
+            Godot.Image image = new Godot.Image();
+            try
+            {
+                if (image.LoadPngFromBuffer(bytes) != Godot.Error.Ok)
+                {
+                    image.Dispose();
+                    return false;
+                }
+
+                if (image.GetFormat() != Godot.Image.Format.Rgba8)
+                {
+                    image.Convert(Godot.Image.Format.Rgba8);
+                }
+
+                int srW = image.GetWidth();
+                int srH = image.GetHeight();
+                if (srW <= 0 || srH <= 0)
+                {
+                    image.Dispose();
+                    return false;
+                }
+
+                if (srW < nativeW || srH < nativeH)
+                {
+                    image.Dispose();
+                    return false;
+                }
+
+                if (srW > 1 && srH > 1)
+                {
+                    image.GenerateMipmaps();
+                }
+
+                Texture2D tex = Godot.ImageTexture.CreateFromImage(image);
+                image.Dispose();
+                if (tex == null)
+                {
+                    return false;
+                }
+
+                if (_srCache.Count >= SrCacheCap)
+                {
+                    ulong oldest = 0;
+                    int oldestTick = int.MaxValue;
+                    bool found = false;
+                    foreach (var kv in _srCache)
+                    {
+                        if (kv.Value.Tick < oldestTick)
+                        {
+                            oldestTick = kv.Value.Tick;
+                            oldest = kv.Key;
+                            found = true;
+                        }
+                    }
+
+                    if (found && _srCache.TryGetValue(oldest, out SrEntry evict))
+                    {
+                        try { _srTextures.Remove(evict.Texture); } catch { }
+                        _srCache.Remove(oldest);
+                    }
+                }
+
+                var entry = new SrEntry
+                {
+                    Texture = tex,
+                    SrW = srW,
+                    SrH = srH,
+                    NativeW = nativeW,
+                    NativeH = nativeH,
+                    Tick = ++_srTick,
+                };
+                _srCache[frameKey] = entry;
+                _srTextures.Add(tex);
+
+                texture = tex;
+                srUv = new Rectangle(0, 0, srW, srH);
+                srNativeW = nativeW;
+                srNativeH = nativeH;
+                return true;
+            }
+            catch
+            {
+                try { image?.Dispose(); } catch { }
+                return false;
+            }
         }
 
         public void UpdateAnimationTable(BodyConvFlags flags)

@@ -5,6 +5,13 @@ layout(set=1,binding=0) uniform sampler2D art_texture0;
 layout(set=1,binding=1) uniform sampler2D art_texture1;
 layout(set=1,binding=2) uniform sampler2D art_texture2;
 layout(set=1,binding=3) uniform sampler2D art_texture3;
+// PORT DEVIATION (GUO): the parallel normal pages, packed in lockstep with the
+// art pages, so the sprite's art UV is its normal UV. Sprite without a baked
+// map: flat (128,128,255), which decodes to +Z.
+layout(set=1,binding=4) uniform sampler2D normal_texture0;
+layout(set=1,binding=5) uniform sampler2D normal_texture1;
+layout(set=1,binding=6) uniform sampler2D normal_texture2;
+layout(set=1,binding=7) uniform sampler2D normal_texture3;
 layout(push_constant,std430) uniform Frame { vec4 row0; vec4 row1; vec4 screen; uvec4 draw; } pc;
 // Separate surface-only set: colour push layout and bindings are unchanged.
 layout(set=2,binding=0,std430) readonly buffer Origin { ivec4 tile_origin; };
@@ -16,12 +23,42 @@ layout(location=4) in vec3 surface_point;
 layout(location=5) flat in uint surface_data;
 layout(location=6) flat in vec2 surface_tile;
 layout(location=0) out vec4 surface;
+// PORT DEVIATION (GUO): art-normal G-buffer, second colour attachment.
+layout(location=1) out vec4 normal_out;
+// PORT DEVIATION (GUO): height for the art-derived bump. Luminance of the
+// sprite's own pixels, weighted by alpha so a cutout edge does not invent a
+// cliff. Read with the same nearest sampling as the colour pass.
+float art_height(uint slot, vec2 p) {
+    vec4 c;
+    if (slot == 0u) c = textureLod(art_texture0, p, 0.0);
+    else if (slot == 1u) c = textureLod(art_texture1, p, 0.0);
+    else if (slot == 2u) c = textureLod(art_texture2, p, 0.0);
+    else c = textureLod(art_texture3, p, 0.0);
+    return dot(c.rgb, vec3(0.299, 0.587, 0.114)) * c.a;
+}
 void main() {
+    // PORT DEVIATION (GUO): bump-map parallax. Sample the normal at the
+    // original UV first, then offset the art/normal sampling so surface
+    // features shift with their slope — creating visible depth relief.
+    vec3 n0;
+    if (art_slot == 0u) n0 = textureLod(normal_texture0,uv,0.0).rgb;
+    else if (art_slot == 1u) n0 = textureLod(normal_texture1,uv,0.0).rgb;
+    else if (art_slot == 2u) n0 = textureLod(normal_texture2,uv,0.0).rgb;
+    else n0 = textureLod(normal_texture3,uv,0.0).rgb;
+    // Normal is 0-1 (center 0.5). XY = slope direction, Z = "up".
+    // PORT DEVIATION (GUO): uv is atlas space, spanning the whole page, so the
+    // offset must be expressed in page texels. A UV-space constant here would
+    // shift the fetch by dozens of texels and sample a different sprite.
+    // One texel stays inside the sprite and still reads as relief; steeper
+    // slopes shift more, a flat normal (z=1) does not shift at all.
+    vec2 parallax_texel = 1.0 / vec2(textureSize(normal_texture0, 0));
+    vec2 parallaxUV = uv + (n0.xy - 0.5) * 2.0 * parallax_texel * (1.0 - n0.z);
+    parallaxUV = clamp(parallaxUV, vec2(0.0), vec2(1.0));
     float alpha;
-    if (art_slot == 0u) alpha = textureLod(art_texture0,uv,0.0).a;
-    else if (art_slot == 1u) alpha = textureLod(art_texture1,uv,0.0).a;
-    else if (art_slot == 2u) alpha = textureLod(art_texture2,uv,0.0).a;
-    else alpha = textureLod(art_texture3,uv,0.0).a;
+    if (art_slot == 0u) alpha = textureLod(art_texture0,parallaxUV,0.0).a;
+    else if (art_slot == 1u) alpha = textureLod(art_texture1,parallaxUV,0.0).a;
+    else if (art_slot == 2u) alpha = textureLod(art_texture2,parallaxUV,0.0).a;
+    else alpha = textureLod(art_texture3,parallaxUV,0.0).a;
     if (alpha == 0.0 || packed_hue.a == 0.0) discard;
     int mode = int(floor(packed_hue.b * 255.0 + 0.5));
     if ((mode & 128) != 0 && pc.row1.w > 0.0) {
@@ -55,6 +92,17 @@ void main() {
         // The actual sprite bounds additionally clip the producer's short span.
         physical = inside_patch && point.z >= base_z && point.z <= base_z + height;
     }
+    // PORT DEVIATION (GUO): plain static wall faces (kind 2/3) are qualified
+    // receivers too, so the lamp/sun structural path reaches them instead of
+    // leaving the face at ambient only. The face's own vertical span is the
+    // qualifier; its XY lies on the wall plane, not the tile patch.
+    if ((kind == 2u || kind == 3u) && (surface_data & 256u) == 0u) {
+        float wz_base = float(int((surface_data >> 12u) & 255u) - 128);
+        float wz_height = float((surface_data >> 20u) & 255u);
+        if (wz_height > 0.0 && point.z >= wz_base - 0.5 && point.z <= wz_base + wz_height + 0.5) {
+            physical = true;
+        }
+    }
     if (kind == 7u) {
         // Corner wall: the right half shows the east face.
         kind = point.x - point.y > surface_tile.x - surface_tile.y ? 3u : 2u;
@@ -73,4 +121,33 @@ void main() {
     if (packed_hue.a < 1.0 || alpha < 1.0) flags |= 128u;
     if ((flags & 128u) != 0u) physical = false;
     surface = vec4(point.xy-vec2(tile_origin.xy),point.z,float(kind+flags+(physical ? 256u : 0u)));
+    // PORT DEVIATION (GUO): bump-map parallax — sample the normal at the
+    // shifted UV so the G-buffer carries the parallax-shifted relief.
+    vec3 n;
+    if (art_slot == 0u) n = textureLod(normal_texture0,parallaxUV,0.0).rgb;
+    else if (art_slot == 1u) n = textureLod(normal_texture1,parallaxUV,0.0).rgb;
+    else if (art_slot == 2u) n = textureLod(normal_texture2,parallaxUV,0.0).rgb;
+    else n = textureLod(normal_texture3,parallaxUV,0.0).rgb;
+    // PORT DEVIATION (GUO): art-derived bump (independent of the MoGe bake).
+    // A sprite without a baked normal is flat, so this is what gives plain
+    // statics and land their relief: the height is the art's own luminance,
+    // and one page texel of gradient becomes a slope. 0 % writes the sampled
+    // normal unchanged, so the off state is the previous pipeline exactly.
+    float art_bump = float(tile_origin.z) * 0.01;
+    if (art_bump > 0.0) {
+        vec2 texel = 1.0 / vec2(textureSize(art_texture0, 0));
+        float hx = art_height(art_slot, parallaxUV + vec2(texel.x, 0.0))
+                 - art_height(art_slot, parallaxUV - vec2(texel.x, 0.0));
+        float hy = art_height(art_slot, parallaxUV + vec2(0.0, texel.y))
+                 - art_height(art_slot, parallaxUV - vec2(0.0, texel.y));
+        // The art is drawn isometrically: screen x runs along world (x-y) and
+        // screen y along world (x+y), so rotate the gradient onto the light
+        // pass's axes before it becomes a normal.
+        vec2 g = vec2(hx + hy, hy - hx) * 0.70710678;
+        // Bounded so a hard art edge cannot become a vertical cliff.
+        g = clamp(g * 4.0, vec2(-1.0), vec2(1.0));
+        vec3 art_n = normalize(vec3(-g, 1.0));
+        n = mix(n * 2.0 - 1.0, art_n, art_bump) * 0.5 + 0.5;
+    }
+    normal_out = vec4(n,1.0);
 }

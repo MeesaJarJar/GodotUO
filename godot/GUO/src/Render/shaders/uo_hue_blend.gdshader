@@ -100,6 +100,7 @@ void vertex() {
 
 void fragment() {
 	vec4 src = uo_shade(texture(TEXTURE, UV), SCREEN_UV, SCREEN_PIXEL_SIZE);
+	src.rgb = uo_gump_relief(src.rgb, UV, TEXTURE, SCREEN_UV, SCREEN_PIXEL_SIZE);
 	vec4 dst = texture(screen_texture, SCREEN_UV);
 
 	vec4 rgb = combine(

@@ -2944,6 +2944,37 @@ thread with distance attenuation (full to 2 tiles, silent past 20).
 `VoiceManager.Status` reports the pipeline state for probes;
 `--voice`/`--say`/`--voice-fake`/`--hear-secs` drive it in walk-to runs.
 
+Synthesised lines are cached as raw 22050 Hz mono PCM under
+`<GUO_VOICES>/audio`, keyed by voice, deterministic seed, the profile's write
+stamp and the exact text, so an NPC repeating a line replays instantly instead
+of queueing ComfyUI again. The cache holds at most 512 lines / 64 MB, oldest
+evicted; a re-designed voice changes the stamp and misses the old entries.
+Lines spoken with a random seed (the gump's Test) are never cached.
+
+An NPC with no rule and no default voice is **auto-cast** the first time it
+speaks: `VoiceManager.AutoDesign` derives male/female from the paired humanoid
+body graphics (human, elf, gargoyle and their ghosts) and queues the same
+design job the gump's Design button uses. One request per NPC per ten minutes,
+so a design dropped by the queue cap retries later. Non-humanoid bodies are
+left silent until cast by hand; the triggering line itself is not voiced.
+Automatic speech only uses serial/name rules and an explicitly chosen default
+(`GUO_DEFAULT_VOICE` or voices.json `"default"`), never the implicit
+"first enrolled voice" fallback, or every uncounted NPC would share one voice.
+
+The player's own lines are voiced from `GameActions.Say` (fire-and-forget,
+`[`-commands skipped) in the profile named `player` when one is enrolled, else
+`GUO_VOICE` / the default voice. Body rules are ignored for automatic speech:
+the human bodies (400/401) in a body rule would otherwise make other players
+talk in an NPC's voice.
+
+Playback volume is the distance curve times the `VoiceVolume` option
+(Options → GUO → Content, "Voice volume (%)", 0–100): full through 4 tiles,
+then a squared falloff that reaches silence at 24 (`VoiceManager.VolumeFor`).
+The same curve and slider apply to recorded pack voices. `-voices` (or
+`-voicemon`) opens a live monitor listing the last 24 lines with time, speaker,
+voice, distance, volume, and whether the audio was a cache hit or a fresh
+synthesis, plus the live queue counts.
+
 ## 45. Realtime lights (`Profile.RealtimeLights`, ADR-0039)
 
 An L1 client option, default off, in Options > Video on both interfaces.

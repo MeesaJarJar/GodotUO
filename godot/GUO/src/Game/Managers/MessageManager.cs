@@ -41,6 +41,47 @@ namespace GUO.Game.Managers
     {
         private readonly World _world;
 
+        // PORT DEVIATION (GUO): the last lines a mobile said, for the popup
+        // menu's History view. Bounded per mobile and by mobile count.
+        private const int HistoryPerMobile = 24;
+        private readonly Dictionary<uint, Queue<string>> _recentSpeech = new();
+
+        public string[] GetRecentSpeech(uint serial)
+        {
+            lock (_recentSpeech)
+            {
+                return _recentSpeech.TryGetValue(serial, out Queue<string> lines) ? lines.ToArray() : Array.Empty<string>();
+            }
+        }
+
+        private void RecordSpeech(uint serial, string line)
+        {
+            if (serial == 0 || string.IsNullOrWhiteSpace(line))
+            {
+                return;
+            }
+
+            lock (_recentSpeech)
+            {
+                if (!_recentSpeech.TryGetValue(serial, out Queue<string> lines))
+                {
+                    if (_recentSpeech.Count >= 512)
+                    {
+                        return;
+                    }
+
+                    lines = new Queue<string>();
+                    _recentSpeech[serial] = lines;
+                }
+
+                lines.Enqueue(line);
+                while (lines.Count > HistoryPerMobile)
+                {
+                    lines.Dequeue();
+                }
+            }
+        }
+
         public event EventHandler<PromptData> ServerPromptChanged;
 
         public MessageManager(World world) => _world = world;
@@ -101,6 +142,9 @@ namespace GUO.Game.Managers
             }
 
             Profile currentProfile = ProfileManager.CurrentProfile;
+            // PORT DEVIATION (GUO): the incantation a Spell message carries, so
+            // the voice layer speaks the words rather than a formatted line.
+            string spellWords = null;
 
             if (currentProfile != null && currentProfile.OverrideAllFonts)
             {
@@ -160,6 +204,7 @@ namespace GUO.Game.Managers
                     //server hue color per default
                     if (!string.IsNullOrEmpty(text) && SpellDefinition.WordToTargettype.TryGetValue(text, out SpellDefinition spell))
                     {
+                        spellWords = spell.PowerWords;
                         if (currentProfile != null && currentProfile.EnabledSpellFormat && !string.IsNullOrWhiteSpace(currentProfile.SpellDisplayFormat))
                         {
                             ValueStringBuilder sb = new ValueStringBuilder(currentProfile.SpellDisplayFormat.AsSpan());
@@ -269,17 +314,66 @@ namespace GUO.Game.Managers
                     break;
             }
 
-            // PORT DEVIATION (GUO): optional recorded pack speech only.
-            // The player's own lines echo through GameActions.Say instead, so
-            // they are never double-spoken here.
-            if (parent is Mobile mob && !ReferenceEquals(mob, _world.Player)
-                && !_world.IgnoreManager.IgnoredCharsList.Contains(mob.Name)
-                && type is MessageType.Regular or MessageType.Whisper
-                    or MessageType.Yell or MessageType.Emote)
+            // PORT DEVIATION (GUO): remember what each mobile said for the
+            // popup menu's History view (speech and spell incantations).
+            if (parent is Mobile historian
+                && type is MessageType.Regular or MessageType.Whisper or MessageType.Yell
+                    or MessageType.Emote or MessageType.Spell)
             {
+                RecordSpeech(historian.Serial,
+                    type == MessageType.Spell && !string.IsNullOrWhiteSpace(spellWords) ? spellWords : text);
+            }
+
+            // PORT DEVIATION (GUO): recorded pack speech first, then the mapped
+            // voice through the TTS driver. A recorded clip wins outright; only
+            // an NPC that no pack covers and that has a voices.json rule (or the
+            // default voice) is synthesised. The player's own lines echo through
+            // GameActions.Say instead, so they are never double-spoken here.
+            bool isSpell = type == MessageType.Spell;
+            if (parent is Mobile mob
+                && !_world.IgnoreManager.IgnoredCharsList.Contains(mob.Name)
+                && (isSpell || type is MessageType.Regular or MessageType.Whisper
+                    or MessageType.Yell or MessageType.Emote))
+            {
+                string voiceText = isSpell && !string.IsNullOrWhiteSpace(spellWords) ? spellWords : text;
+                if (ReferenceEquals(mob, _world.Player))
+                {
+                    // The player's own incantation: their chat already goes
+                    // through GameActions.Say, so only spells are spoken here.
+                    if (isSpell)
+                    {
+                        GUO.IO.Audio.VoiceManager.SpeakOwn(voiceText);
+                    }
+                }
+                else
+                {
                 Entity listener = _world.Player;
                 int distance = listener == null ? 20 : System.Math.Max(System.Math.Abs(mob.X - listener.X), System.Math.Abs(mob.Y - listener.Y));
-                GUO.IO.Audio.PackVoice.Speak(mob.Name, mob.Graphic, text, distance);
+                // PORT DEVIATION (GUO): positional pan. Isometric screen X is
+                // (worldX - worldY), so the speaker's side is that difference;
+                // ten tiles off centre is hard left/right.
+                float pan = listener == null ? 0f
+                    : System.Math.Clamp((mob.X - listener.X - (mob.Y - listener.Y)) / 10f, -1f, 1f);
+                if (!GUO.IO.Audio.PackVoice.Speak(mob.Name, mob.Graphic, voiceText, distance, pan))
+                {
+                    // Only an explicitly cast NPC speaks: an Assign/Design rule,
+                    // or the player's chosen default. The wider bank pick is
+                    // deliberately not used here, or every ambient line on the
+                    // shard would queue synthesis.
+                    string voice = GUO.IO.Audio.VoiceManager.ResolveRule(mob.Serial, mob.Name, mob.Graphic, skipBodyRules: true)
+                                   ?? GUO.IO.Audio.VoiceManager.ExplicitDefaultVoice();
+                    if (!string.IsNullOrWhiteSpace(voice))
+                    {
+                        GUO.IO.Audio.VoiceManager.SpeakMob(voiceText, distance, voice, mob.Serial, mob.Name, pan);
+                    }
+                    else
+                    {
+                        // No cast voice yet: design one from the NPC's sex so the
+                        // next line speaks without anyone opening the gump.
+                        GUO.IO.Audio.VoiceManager.AutoDesign(mob.Serial, mob.Name, mob.Graphic);
+                    }
+                }
+                }
             }
 
             MessageReceived.Raise

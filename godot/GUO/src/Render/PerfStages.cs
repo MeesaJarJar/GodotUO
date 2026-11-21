@@ -41,6 +41,14 @@ public static class PerfStages
         Other,
         /// <summary>Transparent objects and world gumps, after the sorted list.</summary>
         Transparent,
+        /// <summary>The speed-mode shadow inputs (wall grid rebuild, physical world capture, window patches).</summary>
+        SpeedShadow,
+        /// <summary>The speed-mode light pass submission (reach/polar upload, light target).</summary>
+        SpeedLight,
+        /// <summary>The UO+ fog/leaves/dust particles (parallel layer).</summary>
+        AmbientParticles,
+        /// <summary>The GUO Atmosphere layer (motes, ground mist, sun god rays).</summary>
+        Atmosphere,
         /// <summary>Socket collection, including decrypt/decompress (inclusive).</summary>
         NetworkReceive,
         /// <summary>Huffman decode only; nested inside NetworkReceive.</summary>

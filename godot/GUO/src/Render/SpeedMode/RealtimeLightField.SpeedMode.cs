@@ -18,27 +18,53 @@ internal sealed partial class RealtimeLightField
     private ulong _speedHash;
     private int _speedRevision;
     private int[] _speedPrefix=Array.Empty<int>();
+    // PORT DEVIATION (GUO): instrumentation for -lightstats.
+    internal static long SpeedReachComputes, SpeedReachHits, SpeedHashCalls, SpeedHashTicks;
 
     internal void BeginSpeedReach(bool blockersChanged=true)
     {
         if(blockersChanged) {
+            long start=System.Diagnostics.Stopwatch.GetTimestamp();
             _speedHash=HashBlockers();
+            SpeedHashTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
+            SpeedHashCalls++;
             _speedHash^=((ulong)(uint)_width<<32)|(uint)_height;
+            // PORT DEVIATION (GUO): a grid rebuild used to invalidate every cached
+            // reach at once, so each light recomputed an expensive map (radius 11
+            // at 388% range is a 100x100 field) in the same frame. Refresh at most
+            // two stale maps per frame instead; the rest keep last frame's map
+            // until their turn.
+            _reachRefreshBudget=2;
         }
         LastComputed=0;
         if (_speedReach.Count>CacheLimit) _speedReach.Clear();
     }
 
+    private int _reachRefreshBudget;
+
     internal SpeedReach GetSpeedReach(in Source source)
     {
         var key=new CacheKey(in source);
-        const int scale=4; // Fixed quarter-tile rays keep a 1/8-tile feather at every zoom.
+        // PORT DEVIATION (GUO): very large light ranges (up to 2000%) would make
+        // a 4-samples-per-tile reach texture enormous, so coarse the sample
+        // scale for big radii. Normal lights keep the 1/8-tile feather.
         int radius=source.Radius+1;
+        int scale=radius>48?1:radius>24?2:4;
         int side=(radius*2+1)*scale;
         if (!_speedReach.TryGetValue(key,out var reach))
             _speedReach.Add(key,reach=new SpeedReach());
-        if (reach.Pixels!=null && reach.Blockers==_speedHash && reach.Side==side
-            && reach.X==source.X-radius && reach.Y==source.Y-radius) return reach;
+        bool sameShape=reach.Pixels!=null && reach.Side==side
+            && reach.X==source.X-radius && reach.Y==source.Y-radius;
+        if (sameShape) {
+            if (reach.Blockers==_speedHash) { SpeedReachHits++; return reach; }
+            // PORT DEVIATION (GUO): stale geometry. Spend the frame's refresh
+            // budget first; otherwise reuse the previous map and let the next
+            // frame take it. A rebuild therefore never recomputes every light
+            // in one frame, which is what made pointer movement dip the frame.
+            if (_reachRefreshBudget<=0) { SpeedReachHits++; return reach; }
+            _reachRefreshBudget--;
+        }
+        SpeedReachComputes++;
         // ComputeReach leaves its exact binary rays in _scratchVis. Its existing
         // classic blurred result stays private to this cache and is never summed.
         int classicScale=_fineScale;

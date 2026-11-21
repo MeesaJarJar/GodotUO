@@ -4156,6 +4156,27 @@ namespace GUO.Network
                 return;
             }
 
+            // PORT DEVIATION (GUO): season lock — ignore the shard's season
+            // packet and hold the user's chosen season instead.
+            Profile profile = ProfileManager.CurrentProfile;
+            if (profile != null && profile.SeasonLockEnabled)
+            {
+                int locked = profile.SeasonLockSeason;
+                if (locked < 0 || locked > 4)
+                {
+                    locked = 1;
+                }
+
+                world.OldSeason = (Season)locked;
+                world.OldMusicIndex = music;
+                if (world.Season != (Season)locked)
+                {
+                    world.ChangeSeason((Season)locked, music);
+                }
+
+                return;
+            }
+
             world.OldSeason = (Season)season;
             world.OldMusicIndex = music;
 

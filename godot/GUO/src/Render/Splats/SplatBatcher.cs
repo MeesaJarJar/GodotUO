@@ -196,7 +196,8 @@ namespace GUO.Renderer
         /// </summary>
         public static void BakeLevel(
             SplatSet set, float scale, float yawDeg, float zoom,
-            out float[] pos, out Color[] colors, out Vector2[] uvs, out int quads)
+            out float[] pos, out Color[] colors, out Vector2[] uvs, out int quads,
+            float radiiBoost = 1f, float minAlpha = 0f, float uvScale = 1f)
         {
             // Six vertices per splat (two triangles, no index array: the canvas
             // mesh path takes none, as MeshLayer's scratch rebuild notes).
@@ -251,7 +252,13 @@ namespace GUO.Renderer
                     continue;
                 }
 
+                // Opaque override: lift BEFORE the skip check so faint
+                // gaussians survive instead of being culled.
                 float alpha = 1f / (1f + MathF.Exp(-s.Opacity));
+                if (alpha < minAlpha)
+                {
+                    alpha = minAlpha;
+                }
                 if (alpha < 0.03f)
                 {
                     skipAlpha++;
@@ -274,10 +281,14 @@ namespace GUO.Renderer
                 // Like the reference: 3σ quads clamped to [1, 96] screen px.
                 // Bake space is unzoomed tile px and the view transform scales
                 // by 1/zoom, so the bake clamp is [zoom, 96 * zoom].
+                // radiiBoost fattens each blob in place (positions untouched)
+                // so sparse clouds overlap and read solid.
                 float z = Math.Max(zoom, 0.01f);
                 float minR = z, maxR = 96f * z;
                 rx = rx < minR ? minR : rx > maxR ? maxR : rx;
                 ry = ry < minR ? minR : ry > maxR ? maxR : ry;
+                rx *= radiiBoost;
+                ry *= radiiBoost;
 
                 IsoPointW(scale, cyw, syw, fx, s.Y, fz, out float px, out float py);
                 // Straight (non-premultiplied) colour: the shader blends it
@@ -306,12 +317,16 @@ namespace GUO.Renderer
 
                 // 0..1 across the quad: the shader maps these to -1..1 for
                 // the gaussian falloff, so the centre interpolates to (0, 0).
-                uvs[v + 0] = new Vector2(0f, 0f);
-                uvs[v + 1] = new Vector2(1f, 0f);
-                uvs[v + 2] = new Vector2(0f, 1f);
-                uvs[v + 3] = new Vector2(1f, 0f);
-                uvs[v + 4] = new Vector2(1f, 1f);
-                uvs[v + 5] = new Vector2(0f, 1f);
+                // uvScale < 1 (opaque mode) shrinks the sampled span toward
+                // the centre, flattening the falloff so the quad reads solid
+                // instead of soft-edged. Positions are untouched.
+                float u0 = 0.5f - 0.5f * uvScale, u1 = 0.5f + 0.5f * uvScale;
+                uvs[v + 0] = new Vector2(u0, u0);
+                uvs[v + 1] = new Vector2(u1, u0);
+                uvs[v + 2] = new Vector2(u0, u1);
+                uvs[v + 3] = new Vector2(u1, u0);
+                uvs[v + 4] = new Vector2(u1, u1);
+                uvs[v + 5] = new Vector2(u0, u1);
                 quads++;
             }
 

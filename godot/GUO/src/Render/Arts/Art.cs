@@ -2,6 +2,7 @@ using GUO.Compat;
 using GUO.Assets;
 using GUO.Utility;
 using GUO.Utility.Logging;
+using GUO.Renderer.SuperRes;
 using static GUO.Platform.Sdl.SDL;
 using Godot;
 
@@ -24,6 +25,24 @@ namespace GUO.Renderer.Arts
         // the whole page (the bump counter: 32 of 34 sprites packed onto land
         // layers on a desktop walk were statics). Upstream shares one atlas.
         private TextureAtlas _landAtlas;
+        // END PORT DEVIATION (GUO)
+        // PORT DEVIATION (GUO): per-sprite normal maps for the speed-mode light
+        // pass. A second atlas is packed in lockstep with the colour atlas --
+        // every sprite is added to both in the same order with the same
+        // dimensions -- so a sprite's normal rect equals its art rect on the
+        // matching page. Sprites with no baked map get a flat (128,128,255)
+        // block, which decodes to the +Z normal the pass used before. The page
+        // map carries that correspondence from the colour page to the normal
+        // page; it is static because parameter pages outlive one Art and the
+        // render thread reads it while the main thread decodes.
+        private readonly TextureAtlas _normalAtlas;
+        private TextureAtlas _normalLandAtlas;
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Rid, Rid> _normalPageMap = new();
+        internal const uint FlatNormalPixel = 0xFFFF8080u; // RGBA bytes 128,128,255,255
+
+        /// <summary>Normal page (RenderingServer RID) packed for an art page, if any.</summary>
+        internal static bool TryGetNormalPage(Rid artPage, out Rid normalPage)
+            => _normalPageMap.TryGetValue(artPage, out normalPage);
         // END PORT DEVIATION (GUO)
         private readonly PixelPicker _picker = new PixelPicker();
         private readonly Rectangle[] _realArtBounds;
@@ -64,6 +83,8 @@ namespace GUO.Renderer.Arts
             _artLoader = artLoader;
             _huesLoader = huesLoader;
             _atlas = new TextureAtlas(4096, 4096, "art", dynamicPages: true);
+            // PORT DEVIATION (GUO): same page geometry and packing as _atlas.
+            _normalAtlas = new TextureAtlas(4096, 4096, "normal-art", dynamicPages: true);
             _spriteInfos = new SpriteInfo[_artLoader.File.Entries.Length];
             _realArtBounds = new Rectangle[_spriteInfos.Length];
         }
@@ -105,6 +126,8 @@ namespace GUO.Renderer.Arts
         {
             Refresh(0x4000u + graphic);
             DropHd(false, graphic);
+            DropDlss(graphic);
+            DropSr(false, graphic);
         }
 
         /// <summary>Forgets one land tile's sprite.</summary>
@@ -112,6 +135,7 @@ namespace GUO.Renderer.Arts
         {
             Refresh(graphic);
             DropHd(true, graphic);
+            DropSr(true, graphic);
         }
 
         /// <summary>
@@ -211,6 +235,600 @@ namespace GUO.Renderer.Arts
             _hdScales.Remove(texture);
         }
 
+        // PORT DEVIATION (GUO): offline pre-baked DLSS5 static-art overrides.
+        // Separate, fresh cache: these are native-resolution 1:1 PNGs drawn
+        // with nearest sampling (rule 7), so they are deliberately NOT added
+        // to _hdTextures/_hdScales (which opt a texture into the user's
+        // possibly-Linear HdFilter). No runtime inference: the PNGs are made
+        // offline; the client only loads and draws them.
+        private sealed class DlssEntry
+        {
+            public Texture2D Texture;
+            public int W;
+            public int H;
+        }
+
+        private readonly System.Collections.Generic.Dictionary<ushort, DlssEntry> _dlssCache =
+            new System.Collections.Generic.Dictionary<ushort, DlssEntry>();
+        private readonly System.Collections.Generic.HashSet<ushort> _dlssBad =
+            new System.Collections.Generic.HashSet<ushort>();
+
+        /// <summary>
+        /// Resolver for offline pre-baked DLSS5 static-art PNGs (world draw only).
+        /// Land tiles are never baked and the toggle gates the resolver, so the
+        /// off-state is byte-identical native. Returns the PNG texture, its
+        /// full-rect UV and the native footprint. False means draw native. A
+        /// wrong-size bake or any read/parse failure is rejected without ever
+        /// breaking rendering.
+        /// </summary>
+        internal bool TryGetDlss(bool isLand, ushort graphic, out Texture2D texture, out Rectangle dlssUv, out int nativeW, out int nativeH)
+        {
+            texture = null; dlssUv = default; nativeW = nativeH = 0;
+            if (isLand || Configuration.ProfileManager.CurrentProfile?.DlssBake != true) return false;
+            if (_dlssBad.Contains(graphic)) return false;
+            if (_dlssCache.TryGetValue(graphic, out var cached))
+            {
+                texture = cached.Texture; dlssUv = new Rectangle(0, 0, cached.W, cached.H);
+                nativeW = cached.W; nativeH = cached.H;
+                return true;
+            }
+            if (!_artLoader.TryGetDlssPath(graphic, out string path))
+            {
+                _dlssBad.Add(graphic);
+                return false;
+            }
+            try
+            {
+                var native = _artLoader.GetArt(0x4000u + graphic);
+                var image = Godot.Image.LoadFromFile(path);
+                if (image == null || image.IsEmpty())
+                {
+                    _dlssBad.Add(graphic);
+                    return false;
+                }
+                int w = image.GetWidth(), h = image.GetHeight();
+                if (w != native.Width || h != native.Height)
+                {
+                    _dlssBad.Add(graphic);
+                    Log.Warn($"DLSS bake graphic {graphic} has a different native canvas; using native.");
+                    return false;
+                }
+                texture = Godot.ImageTexture.CreateFromImage(image);
+                _dlssCache[graphic] = new DlssEntry { Texture = texture, W = w, H = h };
+                dlssUv = new Rectangle(0, 0, w, h);
+                nativeW = w; nativeH = h;
+                return true;
+            }
+            catch (Exception e)
+            {
+                _dlssBad.Add(graphic);
+                Log.Warn($"DLSS bake graphic {graphic} could not load: {e.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// The art texture for this graphic: HD if the profile enables HD, SuperRes
+        /// if the profile runs SuperRes, DLSS-baked PNGs if the offline bake is on,
+        /// else the native canvas. Returns false only when no art exists at all.
+        /// Callers that need the dest footprint read GetArt's native UV; the src UVs
+        /// are full-frame rectangles of whichever texture is returned.
+        /// </summary>
+        internal bool TryPreferredArt(bool isLand, ushort graphic, out Texture2D texture, out Rectangle uv)
+        {
+            // PORT DEVIATION (GUO): SuperRes is the universal upscaler, so it is
+            // consulted before HD. A frame with no SR yet enqueues itself and
+            // falls through to HD/native, so nothing regresses while it bakes.
+            if (TryGetSr(isLand, graphic, out Texture2D srTex, out Rectangle srUv, out _, out _) && srTex != null)
+            {
+                texture = srTex;
+                uv = srUv;
+                return true;
+            }
+            if (TryGetHd(isLand, graphic, out Texture2D hdTex, out Rectangle hdUv, out _, out _) && hdTex != null)
+            {
+                texture = hdTex;
+                uv = hdUv;
+                return true;
+            }
+            if (TryGetDlss(isLand, graphic, out Texture2D dlssTex, out Rectangle dlssUv, out _, out _) && dlssTex != null)
+            {
+                texture = dlssTex;
+                uv = dlssUv;
+                return true;
+            }
+            texture = null;
+            uv = default;
+            return false;
+        }
+
+        private bool TryGetSrPath(bool isLand, ushort graphic, out string path)
+        {
+            path = null;
+            try
+            {
+                string over = System.IO.Path.Combine(
+                    ArtLoader.OverrideDir(), "SR4x", "Art",
+                    isLand ? "Land" : "Statics", graphic + ".png");
+                if (System.IO.File.Exists(over))
+                {
+                    path = over;
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                string basePath = _artLoader?.FileManager?.BasePath;
+                if (!string.IsNullOrEmpty(basePath))
+                {
+                    string under = System.IO.Path.Combine(
+                        basePath, "SR4x", "Art",
+                        isLand ? "Land" : "Statics", graphic + ".png");
+                    if (System.IO.File.Exists(under))
+                    {
+                        path = under;
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// SuperRes 4x resolver for world-draw callers ONLY: View.DrawStatic*,
+        /// LandView's flat path. Returns the SR texture plus its full-rect UV
+        /// and the native footprint. False means draw native (or not yet cached:
+        /// the background worker fills the disk cache lazily). Gated by
+        /// Profile.JarJarSuperRes (off by default, byte-identical native).
+        /// </summary>
+        internal bool TryGetSr(bool isLand, ushort graphic, out Texture2D texture, out Rectangle srUv, out int nativeW, out int nativeH)
+        {
+            texture = null;
+            srUv = default;
+            nativeW = 0;
+            nativeH = 0;
+
+            try
+            {
+                if (Configuration.ProfileManager.CurrentProfile?.JarJarSuperRes != true)
+                {
+                    return false;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+
+            var key = (isLand, graphic);
+            if (_srCache.TryGetValue(key, out SrEntry cached))
+            {
+                cached.Tick = ++_srTick;
+                texture = cached.Texture;
+                srUv = new Rectangle(0, 0, cached.SrW, cached.SrH);
+                nativeW = cached.NativeW;
+                nativeH = cached.NativeH;
+                return texture != null;
+            }
+
+            if (!TryGetSrPath(isLand, graphic, out string path) || string.IsNullOrEmpty(path))
+            {
+                try
+                {
+                    uint idx = isLand ? graphic : 0x4000u + graphic;
+                    ArtInfo nativeCopy = _artLoader.GetArt(idx);
+                    if (nativeCopy.Width > 0 && nativeCopy.Height > 0 && !nativeCopy.Pixels.IsEmpty)
+                    {
+                        uint[] copy = nativeCopy.Pixels.ToArray();
+                        SuperRes.SrRequestQueue.Enqueue(
+                            isLand ? SuperRes.SrKind.Land : SuperRes.SrKind.Static,
+                            graphic, nativeCopy.Width, nativeCopy.Height, copy);
+                        SuperRes.SrWorker.EnsureStarted();
+                    }
+                }
+                catch
+                {
+                }
+
+                return false;
+            }
+
+            byte[] bytes;
+            try
+            {
+                bytes = System.IO.File.ReadAllBytes(path);
+            }
+            catch (Exception e)
+            {
+                Log.Warn($"SR4x {path} unreadable: {e.Message}");
+                return false;
+            }
+
+            Godot.Image image = new Godot.Image();
+            try
+            {
+                if (image.LoadPngFromBuffer(bytes) != Godot.Error.Ok)
+                {
+                    Log.Warn($"SR4x {path} is not a PNG; using native.");
+                    image.Dispose();
+                    return false;
+                }
+
+                if (image.GetFormat() != Godot.Image.Format.Rgba8)
+                {
+                    image.Convert(Godot.Image.Format.Rgba8);
+                }
+
+                int srW = image.GetWidth();
+                int srH = image.GetHeight();
+                if (srW <= 0 || srH <= 0)
+                {
+                    Log.Warn($"SR4x {path} is empty; using native.");
+                    image.Dispose();
+                    return false;
+                }
+
+                uint idx2 = isLand ? graphic : 0x4000u + graphic;
+                ArtInfo native;
+                try
+                {
+                    native = _artLoader.GetArt(idx2);
+                }
+                catch (Exception e)
+                {
+                    Log.Warn($"SR4x {path}: native unreadable ({e.Message}); using native.");
+                    image.Dispose();
+                    return false;
+                }
+
+                int natW = native.Width;
+                int natH = native.Height;
+                if (natW <= 0 || natH <= 0)
+                {
+                    image.Dispose();
+                    return false;
+                }
+
+                if (srW < natW || srH < natH)
+                {
+                    Log.Warn($"SR4x {path} is {srW}x{srH}, smaller than native {natW}x{natH}; using native.");
+                    image.Dispose();
+                    return false;
+                }
+
+                try
+                {
+                    byte[] srData = image.GetData();
+                    uint[] natPx = native.Pixels.ToArray();
+                    if (!SuperRes.SrGray.IsSrGraySafe(srData, srW, srH, natPx, natW, natH))
+                    {
+                        Log.Warn($"SR4x {path} breaks the hue gray-base; regenerating, using native.");
+                        image.Dispose();
+                        try { System.IO.File.Delete(path); } catch { }
+                        try
+                        {
+                            ArtInfo regen = _artLoader.GetArt(idx2);
+                            if (regen.Width > 0 && regen.Height > 0 && !regen.Pixels.IsEmpty)
+                            {
+                                uint[] copy = regen.Pixels.ToArray();
+                                SuperRes.SrRequestQueue.Enqueue(
+                                    isLand ? SuperRes.SrKind.Land : SuperRes.SrKind.Static,
+                                    graphic, regen.Width, regen.Height, copy);
+                                SuperRes.SrWorker.EnsureStarted();
+                            }
+                        }
+                        catch
+                        {
+                        }
+
+                        return false;
+                    }
+                }
+                catch
+                {
+                }
+
+                if (srW > 1 && srH > 1)
+                {
+                    image.GenerateMipmaps();
+                }
+
+                Texture2D tex = Godot.ImageTexture.CreateFromImage(image);
+                image.Dispose();
+                if (tex == null)
+                {
+                    return false;
+                }
+
+                if (_srCache.Count >= SrCacheCap)
+                {
+                    (bool, ushort) oldest = default;
+                    int oldestTick = int.MaxValue;
+                    bool found = false;
+                    foreach (var kv in _srCache)
+                    {
+                        if (kv.Value.Tick < oldestTick)
+                        {
+                            oldestTick = kv.Value.Tick;
+                            oldest = kv.Key;
+                            found = true;
+                        }
+                    }
+
+                    if (found && _srCache.TryGetValue(oldest, out SrEntry evict))
+                    {
+                        try { _srTextures.Remove(evict.Texture); } catch { }
+                        _srCache.Remove(oldest);
+                    }
+                }
+
+                var entry = new SrEntry
+                {
+                    Texture = tex,
+                    SrW = srW,
+                    SrH = srH,
+                    NativeW = natW,
+                    NativeH = natH,
+                    Tick = ++_srTick,
+                };
+                _srCache[key] = entry;
+                _srTextures.Add(tex);
+
+                texture = tex;
+                srUv = new Rectangle(0, 0, srW, srH);
+                nativeW = natW;
+                nativeH = natH;
+                return true;
+            }
+            catch (Exception e)
+            {
+                Log.Warn($"SR4x {path} failed ({e.Message}); using native.");
+                try { image?.Dispose(); } catch { }
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Any baked static-art override for world draw: an HD pack wins when
+        /// both exist (the existing chain), else the offline DLSS5 bake, else
+        /// native. Off with DlssBake=false is byte-identical classic.
+        /// </summary>
+        internal bool TryGetBaked(bool isLand, ushort graphic, out Texture2D texture, out Rectangle uv, out int nativeW, out int nativeH)
+        {
+            texture = null; uv = default; nativeW = nativeH = 0;
+            if (TryGetHd(isLand, graphic, out var hdTex, out var hdUv, out int hdW, out int hdH))
+            {
+                texture = hdTex; uv = hdUv; nativeW = hdW; nativeH = hdH;
+                return true;
+            }
+            return TryGetDlss(isLand, graphic, out texture, out uv, out nativeW, out nativeH);
+        }
+
+        /// <summary>Forgets every cached DLSS bake (toggle flip / rescan). Textures
+        /// are forgotten, not disposed: a baked chunk mesh may still reference one.</summary>
+        public void RefreshAllDlss()
+        {
+            _dlssCache.Clear();
+            _dlssBad.Clear();
+        }
+
+        // PORT DEVIATION (GUO): offline normal-map PNGs (Normals/Statics,
+        // Normals/Land) for the speed-mode lighting pass. Scaffold seam: the
+        // loader exposes them; the speed-mode surface pass will sample them
+        // (nearest) to perturb surface normals. Off/missing = flat shading.
+        private sealed class NormalEntry
+        {
+            public Texture2D Texture;
+            public int W;
+            public int H;
+        }
+
+        private readonly System.Collections.Generic.Dictionary<(bool IsLand, ushort Graphic), NormalEntry> _normalCache =
+            new System.Collections.Generic.Dictionary<(bool, ushort), NormalEntry>();
+
+        public bool TryGetNormal(bool isLand, ushort graphic, out Texture2D texture, out Rectangle uv, out int nativeW, out int nativeH)
+        {
+            texture = null; uv = default; nativeW = nativeH = 0;
+            var key = (isLand, graphic);
+            if (_normalCache.TryGetValue(key, out NormalEntry cached))
+            {
+                texture = cached.Texture; uv = new Rectangle(0, 0, cached.W, cached.H);
+                nativeW = cached.W; nativeH = cached.H;
+                return texture != null;
+            }
+            if (!_artLoader.TryGetNormalPath(isLand, graphic, out string path))
+            {
+                _normalCache[key] = new NormalEntry { Texture = null, W = 0, H = 0 };
+                // PORT DEVIATION (GUO): lazy MoGe normal generation while playing.
+                try
+                {
+                    if (Configuration.ProfileManager.CurrentProfile?.SpeedModeNormalMaps == true)
+                    {
+                        var native = _artLoader.GetArt(isLand ? graphic : 0x4000u + graphic);
+                        if (native.Width > 0 && native.Height > 0 && !native.Pixels.IsEmpty)
+                        {
+                            Normals.NormalWorker.Enqueue(isLand, graphic, native.Width, native.Height, native.Pixels.ToArray());
+                        }
+                    }
+                }
+                catch
+                {
+                }
+                return false;
+            }
+            try
+            {
+                var image = Godot.Image.LoadFromFile(path);
+                if (image == null || image.IsEmpty())
+                {
+                    _normalCache[key] = new NormalEntry { Texture = null, W = 0, H = 0 };
+                    return false;
+                }
+                int w = image.GetWidth(), h = image.GetHeight();
+                texture = Godot.ImageTexture.CreateFromImage(image);
+                image.Dispose();
+                _normalCache[key] = new NormalEntry { Texture = texture, W = w, H = h };
+                uv = new Rectangle(0, 0, w, h);
+                nativeW = w; nativeH = h;
+                return texture != null;
+            }
+            catch
+            {
+                _normalCache[key] = new NormalEntry { Texture = null, W = 0, H = 0 };
+                return false;
+            }
+        }
+
+        public void RefreshAllNormals()
+        {
+            _normalCache.Clear();
+            _normalQueued.Clear();
+        }
+
+        /// <summary>Forgets one cached normal (the lazy MoGe worker wrote one).</summary>
+        public void RefreshNormal(bool isLand, ushort graphic)
+        {
+            _normalCache.Remove((isLand, graphic));
+        }
+
+        // PORT DEVIATION (GUO): packs one sprite's normal into the parallel
+        // atlas. Nearest-resampled when the baked PNG disagrees with the art
+        // size, so the rect always matches the art rect. A missing or unreadable
+        // map leaves the flat normal; never a hole in the packing.
+        private void PackNormalSprite(TextureAtlas atlas, bool isLand, bool lookup, ushort graphic,
+            int width, int height, Texture2D artPage)
+        {
+            var pixels = new uint[checked(width * height)];
+            pixels.AsSpan().Fill(FlatNormalPixel);
+            if (lookup && _artLoader.TryGetNormalPath(isLand, graphic, out string path))
+            {
+                CopyNormalPixels(path, pixels, width, height);
+            }
+            else if (lookup && Configuration.ProfileManager.CurrentProfile?.SpeedModeNormalMaps == true)
+            {
+                // PORT DEVIATION (GUO): lazy MoGe generation while playing. The
+                // atlas pack is the one place every drawn sprite passes, so the
+                // enqueue lives here (TryGetNormal is not on this path).
+                try
+                {
+                    var native = _artLoader.GetArt(isLand ? graphic : 0x4000u + graphic);
+                    if (native.Width > 0 && native.Height > 0 && !native.Pixels.IsEmpty)
+                    {
+                        Normals.NormalWorker.Enqueue(isLand, graphic,
+                            native.Width, native.Height, native.Pixels.ToArray());
+                    }
+                }
+                catch
+                {
+                }
+            }
+            Texture2D page = atlas.AddSprite(pixels, width, height, out _);
+            Rid artPageRid = artPage.GetRid(), normalPageRid = page.GetRid();
+            if (artPageRid.IsValid && normalPageRid.IsValid)
+                _normalPageMap[artPageRid] = normalPageRid;
+        }
+
+        // PORT DEVIATION (GUO): the baked normal is data, never colour: the
+        // bytes are copied straight through, nearest, never colour-converted.
+        private static void CopyNormalPixels(string path, Span<uint> dest, int width, int height)
+        {
+            try
+            {
+                using var image = Godot.Image.LoadFromFile(path);
+                if (image == null || image.IsEmpty()) return;
+                if (image.GetFormat() != Godot.Image.Format.Rgba8)
+                    image.Convert(Godot.Image.Format.Rgba8);
+                int sw = image.GetWidth(), sh = image.GetHeight();
+                if (sw <= 0 || sh <= 0) return;
+                System.ReadOnlySpan<uint> src = System.Runtime.InteropServices.MemoryMarshal
+                    .Cast<byte, uint>(image.GetData());
+                if (sw == width && sh == height)
+                {
+                    if (src.Length >= dest.Length) src.Slice(0, dest.Length).CopyTo(dest);
+                    return;
+                }
+                for (int y = 0; y < height; y++)
+                {
+                    int sy = Math.Min(sh - 1, y * sh / height);
+                    for (int x = 0; x < width; x++)
+                    {
+                        int sx = Math.Min(sw - 1, x * sw / width);
+                        int i = sy * sw + sx;
+                        if (i < src.Length) dest[y * width + x] = src[i];
+                    }
+                }
+            }
+            catch
+            {
+                // Flat normal stands.
+            }
+        }
+
+        // PORT DEVIATION (GUO): SuperRes 4x upscale detail. Standalone
+        // mipmapped textures from the overrides/SR4x disk cache. LRU-capped at
+        // 768; the JarJarSuperRes toggle gates the resolver so off stays
+        // byte-identical native. The background worker fills the disk cache;
+        // on a disk miss TryGetSr returns false so draws stay native.
+        private sealed class SrEntry
+        {
+            public Texture2D Texture;
+            public int SrW;
+            public int SrH;
+            public int NativeW;
+            public int NativeH;
+            public int Tick;
+        }
+
+        private readonly System.Collections.Generic.Dictionary<(bool IsLand, ushort Graphic), SrEntry> _srCache =
+            new System.Collections.Generic.Dictionary<(bool, ushort), SrEntry>();
+        private int _srTick;
+        private const int SrCacheCap = 768;
+
+        private static readonly System.Collections.Generic.HashSet<Texture2D> _srTextures =
+            new System.Collections.Generic.HashSet<Texture2D>();
+
+        public static bool IsSrTexture(Texture2D texture)
+        {
+            return texture != null && _srTextures.Contains(texture);
+        }
+
+        public int HdCachedCount => _hdCache.Count;
+        public int SrCachedCount => _srCache.Count;
+
+        public void RefreshAllSR()
+        {
+            foreach (var kv in _srCache)
+            {
+                try { _srTextures.Remove(kv.Value.Texture); } catch { }
+            }
+            _srCache.Clear();
+            try { SuperRes.SrRequestQueue.Clear(); } catch { }
+        }
+
+        private void DropSr(bool isLand, ushort graphic)
+        {
+            var key = (isLand, graphic);
+            if (_srCache.TryGetValue(key, out SrEntry entry))
+            {
+                try { _srTextures.Remove(entry.Texture); } catch { }
+                _srCache.Remove(key);
+            }
+        }
+
+        private void DropDlss(ushort graphic)
+        {
+            _dlssCache.Remove(graphic);
+            _dlssBad.Remove(graphic);
+        }
+
         private ref readonly SpriteInfo Get(uint idx)
         {
             if (idx >= _spriteInfos.Length)
@@ -243,6 +861,17 @@ namespace GUO.Renderer.Arts
                     artInfo.Height,
                     out spriteInfo.UV
                 );
+
+                // PORT DEVIATION (GUO): the same sprite, same size, same order
+                // into the normal atlas, so the two pack identically.
+                TextureAtlas normalAtlas = idx < 0x4000 && MergedLand.Array
+                    ? _normalLandAtlas ??= new TextureAtlas(4096, 4096, "normal-land")
+                    : _normalAtlas;
+                bool normalLookup = idx < 0x4000 || idx - 0x4000 <= ushort.MaxValue;
+                ushort normalGraphic = !normalLookup ? (ushort)0
+                    : idx < 0x4000 ? (ushort)idx : (ushort)(idx - 0x4000);
+                PackNormalSprite(normalAtlas, normalLookup && idx < 0x4000, normalLookup, normalGraphic,
+                    artInfo.Width, artInfo.Height, spriteInfo.Texture);
 
                 // PORT DEVIATION (GUO): the bump counter above.
                 if (LandPages.Holds(spriteInfo.Texture))
@@ -280,7 +909,47 @@ namespace GUO.Renderer.Arts
                 
             }
 
+            // PORT DEVIATION (GUO): lazy MoGe normal generation. This runs for
+            // every sprite every frame, but only the dictionary lookups when
+            // the option is on; the native pixels are re-read once per sprite.
+            if (Configuration.ProfileManager.CurrentProfile?.SpeedModeNormalMaps == true)
+            {
+                EnsureNormalQueued(idx);
+            }
+
             return ref spriteInfo;
+        }
+
+        private readonly System.Collections.Generic.HashSet<uint> _normalQueued = new();
+
+        private void EnsureNormalQueued(uint idx)
+        {
+            bool isLand = idx < 0x4000;
+            uint off = isLand ? idx : idx - 0x4000;
+            if (off > ushort.MaxValue)
+            {
+                return;
+            }
+            ushort graphic = (ushort)off;
+            if (_artLoader.TryGetNormalPath(isLand, graphic, out _))
+            {
+                return;
+            }
+            if (!_normalQueued.Add(idx))
+            {
+                return;
+            }
+            try
+            {
+                var native = _artLoader.GetArt(idx);
+                if (native.Width > 0 && native.Height > 0 && !native.Pixels.IsEmpty)
+                {
+                    Normals.NormalWorker.Enqueue(isLand, graphic, native.Width, native.Height, native.Pixels.ToArray());
+                }
+            }
+            catch
+            {
+            }
         }
 
         /// <summary>

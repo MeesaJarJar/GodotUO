@@ -46,6 +46,11 @@ internal sealed class DepthWorldResident
     private sealed class Layer
     {
         public int Stamp = int.MinValue, Count = -1, LastFrame, VisibilityStamp = int.MinValue;
+        // PORT DEVIATION (GUO): surface rows (a roof receiver's light data) change
+        // without any geometry change. They get their own stamp so a roof
+        // refresh repacks the resident copy without invalidating the light and
+        // shadow grids, which hash ContentStamp.
+        public int SurfaceStamp = int.MinValue;
         // The quad and visible-index ranges this layer owns; a repack that
         // fits reuses them, so a fade's repeated repacks leave no waste.
         public int QuadBase, VisibleBase, Reserved;
@@ -86,7 +91,8 @@ internal sealed class DepthWorldResident
         if (!_layers.TryGetValue(layer, out var entry))
             _layers.Add(layer, entry = new Layer());
         entry.LastFrame = _frame;
-        if (entry.Stamp != layer.ContentStamp || entry.Count != layer.Count)
+        if (entry.Stamp != layer.ContentStamp || entry.SurfaceStamp != layer.SurfaceStamp
+            || entry.Count != layer.Count)
         {
             if (!Pack(layer, land, entry, hue, light, out reason)) return false;
         }
@@ -175,6 +181,7 @@ internal sealed class DepthWorldResident
         }
         _mergeNeeded = true;
         entry.Stamp = layer.ContentStamp;
+        entry.SurfaceStamp = layer.SurfaceStamp;
         entry.Count = count;
         entry.VisibilityStamp = int.MinValue; // fresh groups: compare once
         return true;

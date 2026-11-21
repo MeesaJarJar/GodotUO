@@ -27,6 +27,12 @@ namespace GUO.Game.UI.Gumps
             _isMinimized;
 
         private PaperDollInteractable _paperDollInteractable;
+        // PORT DEVIATION (GUO): 3D paperdoll request state.
+        private string _splatHash = "";
+        private ulong _splatOpenedMs;
+        private ulong _splatLastCheck;
+        private SplatPreviewControl _splatPreview;
+        private ulong _splatRevertUntil;
         private GumpPic _partyManifestPic;
 
         private GumpPic _picBase;
@@ -298,6 +304,23 @@ namespace GUO.Game.UI.Gumps
             _paperDollInteractable = new PaperDollInteractable(8, 19, LocalSerial, this);
             Add(_paperDollInteractable);
 
+            // PORT DEVIATION (GUO): the MoGe splat preview sits exactly over the
+            // flat doll; a click hands control back to it for five seconds.
+            // Size is the paperdoll art itself (0x07d0/0x07d1), not the
+            // interactable's, which has not laid out yet at this point.
+            _splatPreview = new SplatPreviewControl(this,
+                8 + PaperdollSplat.CropX, 19 + PaperdollSplat.CropY,
+                PaperdollSplat.CropW, PaperdollSplat.CropH)
+            {
+                IsVisible = false
+            };
+            _splatPreview.Clicked = () =>
+            {
+                _splatRevertUntil = Godot.Time.GetTicksMsec() + 5000;
+                UpdateSplatPreview();
+            };
+            Add(_splatPreview);
+
             if (showPaperdollBooks)
             {
                 Add(_combatBook = new GumpPic(156, 200, 0x2B34, 0));
@@ -385,6 +408,79 @@ namespace GUO.Game.UI.Gumps
             }
         }
 
+        internal string SplatInfo() => _splatPreview?.Describe() ?? "no preview";
+
+        // PORT DEVIATION (GUO): one capture/conversion request per loadout.
+        private void TryRequestSplat()        {
+            try
+            {
+                if (Configuration.ProfileManager.CurrentProfile?.Paperdoll3D != true)
+                {
+                    return;
+                }
+
+                ulong now = Godot.Time.GetTicksMsec();
+                if (_splatOpenedMs == 0)
+                {
+                    _splatOpenedMs = now;
+                }
+
+                if (now - _splatOpenedMs < 600 || now - _splatLastCheck < 1000)
+                {
+                    return;
+                }
+
+                _splatLastCheck = now;
+                string hash = PaperdollSplat.LoadoutHash(World);
+                if (hash == _splatHash)
+                {
+                    return;
+                }
+
+                PaperdollSplat.Ensure(World, this);
+                if (PaperdollSplat.Status.StartsWith("converting", StringComparison.Ordinal)
+                    || PaperdollSplat.Status.StartsWith("ready", StringComparison.Ordinal))
+                {
+                    _splatHash = hash;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        // PORT DEVIATION (GUO): show the splat when this loadout has one and the
+        // user has not clicked back to the interactive doll.
+        private void UpdateSplatPreview()
+        {
+            if (_splatPreview == null)
+            {
+                return;
+            }
+
+            bool enabled = Configuration.ProfileManager.CurrentProfile?.Paperdoll3D == true;
+            bool reverting = Godot.Time.GetTicksMsec() < _splatRevertUntil;
+            GUO.Renderer.SplatLodChain chain = null;
+            bool ready = enabled && !reverting && PaperdollSplat.TryGetChain(World, out chain);
+            if (ready && chain != null)
+            {
+                _splatPreview.SetChain(chain);
+            }
+
+            // Only replace the doll once the preview has a mesh it can draw;
+            // otherwise leave the interactive doll visible.
+            bool show = ready && _splatPreview.HasMesh;
+            if (_splatPreview.IsVisible != show)
+            {
+                _splatPreview.IsVisible = show;
+            }
+
+            if (_paperDollInteractable != null && _paperDollInteractable.IsVisible == show)
+            {
+                _paperDollInteractable.IsVisible = !show;
+            }
+        }
+
         public override void Update()
         {
             if (IsDisposed)
@@ -412,6 +508,15 @@ namespace GUO.Game.UI.Gumps
             }
 
             base.Update();
+
+            // PORT DEVIATION (GUO): auto-generate the MoGe splat for this
+            // loadout when the 3D paperdoll option is on. Capture waits until
+            // the doll has actually drawn; each loadout is requested once.
+            if (LocalSerial == World.Player?.Serial && World.InGame)
+            {
+                TryRequestSplat();
+                UpdateSplatPreview();
+            }
 
             // PORT DEVIATION (GUO): place a newly opened touch inventory.
             if (IsTouchLayout) GUO.Input.Touch.TouchInventory.Place(this);

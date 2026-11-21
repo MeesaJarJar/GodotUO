@@ -26,15 +26,24 @@ internal partial class GameScene
     private readonly List<(Mobile Owner,NativeShadowQuad Quad)> _speedMobileQuads=new(256);
     private readonly Dictionary<Mobile,float> _speedMobileTops=new();
     internal int SpeedMobileQuadCount { get; private set; }
+    internal int SpeedMobileCaptureCount { get; private set; }
+    internal int SpeedMobileStampCount { get; private set; }
+    internal int SpeedMobileLampCount { get; private set; }
     internal Action<Mobile,NativeShadowQuad> SpeedShadowObserver; // Disconnected fixture only.
 
     private void CollectSpeedMobileShadows(SpeedShadowInputs inputs,UltimaBatcher2D batcher,
         Transform2D view,Vector2 direction,float length,float strength,ReadOnlySpan<int> selected)
     {
         _speedMobileQuads.Clear(); _speedMobileTops.Clear(); SpeedMobileQuadCount=0;
+        SpeedMobileCaptureCount=SpeedMobileStampCount=SpeedMobileLampCount=0;
+        // PORT DEVIATION (GUO): perf. Without sun shadows and without a selected
+        // lamp, neither projection below can add a stamp: the sun list needs
+        // SunEnabled and the lamp rows need a selected offer.
+        if(!inputs.SunEnabled && selected.Length==0) return;
         var capture=batcher.OrderedWorldProbe;
         if(capture==null) return;
         int count=capture.BeginSpeedShadowRead();
+        SpeedMobileCaptureCount=count;
         try {
             var inverse=view.AffineInverse();
             for(int i=0;i<count;i++) {
@@ -62,10 +71,12 @@ internal partial class GameScene
             var foot=new N3(mobile.X+(mobile.Offset.X+mobile.Offset.Y)/44f,
                 mobile.Y+(mobile.Offset.Y-mobile.Offset.X)/44f,mobile.Z);
             int lamps=MobileLampProjection.Select(inputs.Lamps.AsSpan(0,inputs.LampCount),foot,affecting);
+            if(lamps>0) SpeedMobileLampCount++;
             for(int j=0;j<lamps;j++) for(int row=0;row<selected.Length;row++) if(selected[row]==affecting[j].Offer) {
                 var cast=affecting[j]; inputs.Mobile[row]??=new List<SpeedShadowInputs.Stamp>(32);
                 inputs.Mobile[row].Add(quad.Project(anchor,new Vector2(cast.Direction.X,cast.Direction.Y)*cast.Length,
                     height,cast.Strength,view) with { ReceiverZ=receiverZ });
+                SpeedMobileStampCount++;
             }
         }
         SpeedMobileQuadCount=_speedMobileQuads.Count;

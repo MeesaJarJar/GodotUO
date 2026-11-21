@@ -32,6 +32,12 @@ namespace GUO.Game.UI.Gumps
 
         // PORT DEVIATION (GUO): in-game authoring gumps have no upstream
         // counterpart; the enum grows with them (SplatPlacer here).
-        SplatPlacer
+        SplatPlacer,
+
+        // PORT DEVIATION (GUO): client diagnostics / generation overlays;
+        // absent from upstream, opt-in chat commands (-fps, -moge).
+        Fps,
+        Moge,
+        Sr4x,
     }
 }

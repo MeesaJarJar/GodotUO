@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -31,7 +32,7 @@ from uiconv import convert_file  # noqa: E402
 
 WORKFLOW_NAME = "PERFECT_VOICE_CLONE.json"
 DESIGN_WORKFLOW_NAME = "PERFECT_VOICE_DESIGN.json"
-DESIGN_PANGRAM = "The quick brown fox jumps over the lazy dog near the Britain bank."
+DESIGN_PANGRAM = "The quick brown fox jumps over the lazy dog."
 TEXT_NODE = 9
 TEXT_WIDGET = 0
 AUDIO_NODE = 4
@@ -47,7 +48,14 @@ def comfy_source_dir() -> Path:
 
 
 def profiles_dir() -> Path:
-    d = Path(__file__).resolve().parents[2] / "build" / "voice_profiles"
+    # The client reads GUO_VOICES (else %APPDATA%/GUO/voices). The tool must
+    # resolve the same folder or a designed voice lands where the gump cannot
+    # see it: GUO_VOICES when set, the repo's build/voice_profiles otherwise.
+    env = os.environ.get("GUO_VOICES")
+    if env:
+        d = Path(env).expanduser()
+    else:
+        d = Path(__file__).resolve().parents[2] / "build" / "voice_profiles"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -247,10 +255,26 @@ def ollama_describe(name: str, body: int, kind: str) -> str:
     return line or "a warm middle-aged shopkeeper voice"
 
 
-def free_vram(url: str) -> None:
-    """Ask ComfyUI to unload cached models before a heavy job (voice design
-    wedges when VRAM is full of stale checkpoints; the server keeps whatever
-    is actually running). Never fatal: failure just means less headroom."""
+def free_vram(url: str, min_free_gb: float = 3.0) -> None:
+    """Ask ComfyUI to unload cached models before a heavy job, but only when
+    VRAM is actually short (voice design wedges when VRAM is full of stale
+    checkpoints). Keeping the TTS model resident saves its ~10 s reload on
+    every design. The bar sits under the model's own 4.2 GB footprint so a
+    resident TTS model is not mistaken for pressure; a foreign workflow that
+    fills the card still drops below it and unloads. Never fatal: failure just
+    means less headroom."""
+    try:
+        stats = api_get(url + "/system_stats", timeout=10)
+        devices = stats.get("devices") or []
+        free = max((int(d.get("vram_free", 0)) for d in devices), default=0)
+        if free >= int(min_free_gb * 1024 ** 3):
+            print(f"[voice] VRAM headroom {free / 1024 ** 3:.1f} GB; keeping models loaded")
+            return
+    except Exception as ex:
+        # Unknown headroom: keep the resident model rather than guess.
+        print(f"[voice] VRAM check skipped ({type(ex).__name__}); keeping models loaded")
+        return
+
     try:
         req = urllib.request.Request(
             url + "/free", data=json.dumps({"unload_models": True}).encode(),

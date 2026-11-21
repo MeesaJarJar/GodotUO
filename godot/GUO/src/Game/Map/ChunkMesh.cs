@@ -128,7 +128,35 @@ namespace GUO.Game.Map
             return ref Unsafe.As<Multi>(obj).ItemData;
         }
 
-        public bool IsDirty = true;
+        private bool _isDirty = true;
+        // PORT DEVIATION (GUO): the flag is a property so a false->true transition
+        // is counted (and, with GUO_DIRTY_TRACE=1, prints its caller). Every known
+        // setter reported zero while chunks still rebuilt, so this names the one
+        // that is actually responsible.
+        public bool IsDirty
+        {
+            get => _isDirty;
+            set
+            {
+                if (value && !_isDirty)
+                {
+                    DirtySets++;
+                    if (DirtyTrace && DirtyTracesPrinted < 3)
+                    {
+                        DirtyTracesPrinted++;
+                        Godot.GD.PrintErr($"[GUO dirty] chunk mesh set dirty\n{System.Environment.StackTrace}");
+                    }
+                }
+                _isDirty = value;
+            }
+        }
+        internal static long DirtySets;
+        private static readonly bool DirtyTrace =
+            System.Environment.GetEnvironmentVariable("GUO_DIRTY_TRACE") == "1";
+        private static int DirtyTracesPrinted;
+        // PORT DEVIATION (GUO): build/dirty instrumentation for -profile.
+        internal static long BuildCount;
+        internal static string LastDirtyKind = "";
 
         private bool _animatedWaterEffect;
         // PORT DEVIATION (GUO): Wet land carries the water bit (ADR-0037).
@@ -193,7 +221,10 @@ namespace GUO.Game.Map
             }
             // DepthWorldResident.Add compares this stamp and repacks the same
             // layer's quad range, including Aux.W, before this frame uploads.
-            if (changed) Statics.ContentStamp++;
+            // PORT DEVIATION (GUO): it bumps SurfaceStamp, not ContentStamp:
+            // the light and shadow grids hash ContentStamp, and a roof refresh
+            // must not invalidate them.
+            if (changed) Statics.SurfaceStamp++;
             _physicalQualificationEnabled = true;
         }
 
@@ -202,6 +233,77 @@ namespace GUO.Game.Map
         {
             if (!IsDirty && obj is GameObjects.Land or Static or Multi)
                 IsDirty = true;
+            if (IsDirty)
+            {
+                LastDirtyKind = obj?.GetType().Name ?? "";
+                // PORT DEVIATION (GUO): mesh churn diagnosis for -profile. Counts
+                // the marks per frame and keeps the eight busiest graphics, so
+                // the overlay can name what is re-dirtying chunks.
+                DirtyMarks++;
+                LastDirtyGraphic = obj?.Graphic ?? 0;
+                CountGraphics(obj?.Graphic ?? 0);
+            }
+        }
+
+        // PORT DEVIATION (GUO): per-frame churn counters, reset by GameScene.
+        internal static long DirtyMarks, AddCalls, ClearCalls, StaleDirty;
+        // PORT DEVIATION (GUO): remaining IsDirty setters and chunk construction.
+        internal static long MeshClearCalls, MeshSoftClearCalls, ChunkCreates;
+        // PORT DEVIATION (GUO): builds that threw, and builds that left the flag set.
+        internal static long BuildFailures, BuildStillDirty;
+        // PORT DEVIATION (GUO): exact per-frame build count, set by the frame loop.
+        internal static long BuildsLastFrame;
+        // PORT DEVIATION (GUO): chunk pool churn and gather invocations per frame.
+        internal static long PoolReused, PoolEvicted, GatherCalls;
+        internal static ushort LastDirtyGraphic;
+        internal static ushort LastDirtyGraphicLive => LastDirtyGraphic;
+        internal static ushort TopDirtyGraphic;
+        internal static int TopDirtyCount;
+        private static readonly ushort[] _topGraphic = new ushort[8];
+        private static readonly int[] _topCount = new int[8];
+
+        private static void CountGraphics(ushort graphic)
+        {
+            int free = -1, weakest = 0;
+            for (int i = 0; i < _topGraphic.Length; i++)
+            {
+                if (_topCount[i] == 0) { free = i; break; }
+                if (_topGraphic[i] == graphic) { _topCount[i]++; return; }
+                if (_topCount[i] < _topCount[weakest]) weakest = i;
+            }
+            if (free >= 0) { _topGraphic[free] = graphic; _topCount[free] = 1; return; }
+            _topGraphic[weakest] = graphic; _topCount[weakest] = 1;
+        }
+
+        internal static void ResetChurnStats()
+        {
+            DirtyMarks = AddCalls = ClearCalls = StaleDirty = 0;
+            MeshClearCalls = MeshSoftClearCalls = ChunkCreates = 0;
+            PoolReused = PoolEvicted = GatherCalls = 0;
+            TopDirtyGraphic = 0; TopDirtyCount = 0;
+            for (int i = 0; i < _topGraphic.Length; i++)
+            {
+                if (_topCount[i] > TopDirtyCount)
+                {
+                    TopDirtyCount = _topCount[i];
+                    TopDirtyGraphic = _topGraphic[i];
+                }
+                _topCount[i] = 0;
+            }
+        }
+
+        /// <summary>Picks the busiest graphic without clearing the table (lifetime view).</summary>
+        internal static void RefreshTopGraphic()
+        {
+            TopDirtyGraphic = 0; TopDirtyCount = 0;
+            for (int i = 0; i < _topGraphic.Length; i++)
+            {
+                if (_topCount[i] > TopDirtyCount)
+                {
+                    TopDirtyCount = _topCount[i];
+                    TopDirtyGraphic = _topGraphic[i];
+                }
+            }
         }
 
         /// <remarks>
@@ -213,6 +315,7 @@ namespace GUO.Game.Map
         /// </remarks>
         public void Build(Chunk chunk, World world)
         {
+            BuildCount++;
             Land.Reset();
             Statics.Reset();
             _physicalReceivers.Clear();
@@ -324,6 +427,7 @@ namespace GUO.Game.Map
 
         public void Clear()
         {
+            MeshClearCalls++; // PORT DEVIATION (GUO): churn census
             Land.Reset();
             Land.Dispose();
             Statics.Reset();
@@ -340,6 +444,7 @@ namespace GUO.Game.Map
         /// </summary>
         public void SoftClear()
         {
+            MeshSoftClearCalls++; // PORT DEVIATION (GUO): churn census
             Land.SoftReset();
             Statics.SoftReset();
             _landOrder.Clear();
@@ -358,6 +463,10 @@ namespace GUO.Game.Map
             if (!land.AllowedToDraw || land.IsDestroyed)
                 return;
 
+            // PORT DEVIATION (GUO): meshing wet land made it worse: the merged
+            // land mesh cost ~195 ms while the loose path still drew the same
+            // tiles, so it was double-drawn. Reverted until the loose path can
+            // be made to skip meshed water.
             if (_animatedWaterEffect && land.TileData.IsWet)
                 return;
 
@@ -422,8 +531,12 @@ namespace GUO.Game.Map
             if (!TakeInstanceRank(obj, ref itemData, graphic))
                 return;
 
-            ref readonly var artInfo = ref Client.Game.UO.Arts.GetArt(graphic);
-            _staticsBuckets.Count(artInfo.Texture);
+            // Bucket statics by the art the mesh will actually draw: the
+            // preferred HD/SR/DLSS texture if one exists, else native.
+            if (Client.Game.UO.Arts.TryPreferredArt(false, graphic, out Texture2D preferred, out _) && preferred != null)
+                _staticsBuckets.Count(preferred);
+            else
+                _staticsBuckets.Count(Client.Game.UO.Arts.GetArt(graphic).Texture);
         }
 
         /// <summary>
@@ -457,25 +570,55 @@ namespace GUO.Game.Map
             if (IsStaticExcludedFromMesh(graphic, ref itemData))
                 return false;
 
-            if (itemData.IsTranslucent)
+            // PORT DEVIATION (GUO): water joins the instanced set. Its animated
+            // water-shader look is given up for these statics; the alternative
+            // was one sorted draw per water tile, which dominated the static
+            // list in any water-heavy view. Non-water translucents still stay on
+            // the sorted path, and the upstream wobble (two scaled draws) still
+            // needs it.
+            if (itemData.IsTranslucent && !itemData.IsWet)
+            {
+                NoteReason(graphic, "IsTranslucent (not wet)");
                 return false;
+            }
 
             var profile = ProfileManager.CurrentProfile;
-            if (itemData.IsWet && GUO.Renderer.Water.WaterRender.UpstreamWobble(profile))
-                return false;
+            // PORT DEVIATION (GUO): wet statics bake even when the upstream
+            // wobble is on. The wobble is a two-draw canvas effect; keeping it
+            // cost one sorted draw per water tile and was the last thing
+            // excluding water from the instanced mesh.
 
             if (obj.ThemedVariant != null)
+            {
+                NoteReason(graphic, "ThemedVariant");
                 return false;
+            }
 
             // A house preview draws at half alpha, and a multi being placed
             // moves with its Offset: both are the sprite path's.
             if (obj is Multi { IsHousePreview: true } || obj.Offset != Vector3.Zero)
+            {
+                NoteReason(graphic, "preview/offset");
                 return false;
+            }
 
-            if (Client.Game.UO.Arts.TryGetHd(false, graphic, out _, out _, out _, out _))
-                return false;
+            // PORT DEVIATION (GUO): HD/SR/DLSS art is meshable now -- the mesh
+            // bakes the HD/DLSS source into the native dest (WriteQuadAtHd), the
+            // same mapping the HD sprite path uses. The old exclusion existed
+            // because the mesh could not point at the HD source texture.
+            bool meshable = Client.Game.UO.Arts.GetArt(graphic).Texture != null
+                ? true
+                : Client.Game.UO.Arts.TryPreferredArt(false, graphic, out Texture2D preferred, out _);
+            if (meshable)
+            {
+                MeshableCount++;
+            }
+            else
+            {
+                NoteReason(graphic, "no art texture");
+            }
 
-            return Client.Game.UO.Arts.GetArt(graphic).Texture != null;
+            return meshable;
         }
 
         #endregion
@@ -552,14 +695,29 @@ namespace GUO.Game.Map
                 }
                 else if (texmapInfo.Texture != null)
                 {
+                    Texture2D tmTex = texmapInfo.Texture;
+                    Rectangle tmUv = texmapInfo.UV;
+                    try
+                    {
+                        uint tmId = Client.Game.UO.FileManager.TileData.LandData[land.Graphic].TexID;
+                        if (Client.Game.UO.Texmaps.TryGetSr(tmId, out Texture2D srTex, out Rectangle srUv, out _, out _))
+                        {
+                            tmTex = srTex;
+                            tmUv = srUv;
+                        }
+                    }
+                    catch
+                    {
+                    }
+
                     int idx = land.MeshSpriteIndex;
                     // PORT DEVIATION (GUO): ADR-0048 parallel surface metadata.
                     Land.SurfaceData[idx] = Renderer.SpeedMode.SurfaceRow.For(land).Data;
                     land.MeshSpriteIndex = idx;
                     WriteStretchedLand(
                         idx,
-                        texmapInfo.Texture,
-                        texmapInfo.UV,
+                        tmTex,
+                        tmUv,
                         baseX,
                         baseY + (land.Z << 2),
                         ref land.YOffsets,
@@ -640,6 +798,33 @@ namespace GUO.Game.Map
         /// <summary>
         /// Checks if a static/multi should be excluded from the chunk mesh.
         /// </summary>
+        internal static bool LogInstanceReasons;
+        private static readonly Dictionary<ushort, string> _instanceLog = new();
+        internal static long MeshableCount, ExcludedCount;
+
+        internal static string InstanceSummary() =>
+            $"meshable={MeshableCount} excluded={ExcludedCount} logged={_instanceLog.Count}";
+
+        private static void NoteReason(ushort graphic, string reason)
+        {
+            ExcludedCount++;
+            if (!LogInstanceReasons)
+            {
+                return;
+            }
+
+            lock (_instanceLog)
+            {
+                if (_instanceLog.ContainsKey(graphic) || _instanceLog.Count >= 96)
+                {
+                    return;
+                }
+
+                _instanceLog[graphic] = reason;
+                GD.Print($"[GUO] chunk instance {graphic:X4}: {reason}");
+            }
+        }
+
         private static bool IsStaticExcludedFromMesh(ushort graphic, ref StaticTiles itemData)
         {
             // PORT DEVIATION (GUO): everything, for now.
@@ -665,24 +850,38 @@ namespace GUO.Game.Map
             // That is ADR-0007's amendment: under --gpu-world (GpuWorld.Building)
             // the rules below apply again and the statics become instances of
             // the world depth pass, ordered by its depth buffer.
+            // PORT DEVIATION (GUO): the GUO deviation excludes everything from
+            // the mesh when the frame is not depth-tested, because a baked chunk
+            // submits before the canvas reaches it and the canvas has no depth
+            // buffer to sort those against the sprites. Under the depth-tested
+            // paths (GpuWorld / ADR-0044) resident draws depth-test against the
+            // sprites and vice versa, so trees, rocks and foliage can bake like
+            // any other plain opaque art; the translucent/wet/themed/HD cases
+            // stay excluded by Instanceable().
             if (!GpuWorld.Building && !DepthWorldProbe.Active)
+            {
+                NoteReason(graphic, "depth world not admitted");
                 return true;
+            }
 
             if (itemData.IsInternal)
+            {
+                NoteReason(graphic, "IsInternal");
                 return true;
+            }
 
-            if (itemData.IsAnimated)
+            // PORT DEVIATION (GUO): animated water bakes too, accepting a frozen
+            // surface instead of one sorted draw per water tile. Other animated
+            // statics still need their frame swap and stay on the sprite path.
+            if (itemData.IsAnimated && !itemData.IsWet)
+            {
+                NoteReason(graphic, "IsAnimated (not wet)");
                 return true;
+            }
 
-            if (itemData.IsFoliage)
-                return true;
-
-            if (StaticFilters.IsTree(graphic, out _))
-                return true;
-
-            if (StaticFilters.IsRock(graphic))
-                return true;
-
+            // Ordinary static art was already meshable on the depth-tested
+            // paths; foliage, trees and rocks now join it there instead of
+            // being kept for the canvas sort, which has no depth buffer.
             return false;
         }
 
@@ -755,8 +954,12 @@ namespace GUO.Game.Map
             int baseY = (obj.X + obj.Y) * 22 - (obj.Z << 2) - 22;
 
             ref readonly var artInfo = ref Client.Game.UO.Arts.GetArt(graphic);
-            if (artInfo.Texture == null)
+            bool preferred = Client.Game.UO.Arts.TryPreferredArt(false, graphic, out Texture2D preferredTex, out Rectangle preferredUv) && preferredTex != null;
+            Texture2D srcTex = preferred ? preferredTex : artInfo.Texture;
+            Rectangle srcUv = preferred ? preferredUv : artInfo.UV;
+            if (srcTex == null)
                 return;
+            int destW = artInfo.UV.Width, destH = artInfo.UV.Height;
 
             ref var artIndex = ref Client.Game.UO.FileManager.Arts.File.GetValidRefEntry(graphic + 0x4000);
             artIndex.Width = (short)((artInfo.UV.Width >> 1) - 22);
@@ -765,7 +968,7 @@ namespace GUO.Game.Map
             int posX = baseX - artIndex.Width;
             int posY = baseY - artIndex.Height;
 
-            int idx = _staticsBuckets.GetNextIndex(artInfo.Texture);
+            int idx = _staticsBuckets.GetNextIndex(srcTex);
             obj.MeshSpriteIndex = idx;
             if (_instanced)
             {
@@ -777,12 +980,15 @@ namespace GUO.Game.Map
                 {
                     hueVec.Y += GUO.Renderer.Water.WaterRender.ModeBit;
                 }
-                Instances.Write(idx, posX, posY, artInfo.UV.Width, artInfo.UV.Height, artInfo.UV, hueVec,
+                Instances.Write(idx, posX, posY, destW, destH, srcUv, hueVec,
                     obj.X, obj.Y, obj.Z, 2 * rank + 1, WorldDepthKey.DepthAbs(obj.CalculateDepthZ()));
             }
             else
             {
-                Statics.WriteQuadAt(idx, artInfo.Texture, artInfo.UV, posX, posY, hueVec, depth);
+                // PORT DEVIATION (GUO): HD/SR/DLSS source rect, native dest --
+                // the same mapping the HD sprite path uses, so zooming in on
+                // baked art does not change its position.
+                Statics.WriteQuadAtHd(idx, srcTex, srcUv, posX, posY, destW, destH, hueVec, depth);
                 Statics.ObjectZ[idx] = obj.Z; // PORT DEVIATION (GUO): ADR-0044
                 // PORT DEVIATION (GUO): ADR-0048 parallel surface metadata.
                 Statics.SurfaceData[idx] = Renderer.SpeedMode.SurfaceRow.For(obj).Data;

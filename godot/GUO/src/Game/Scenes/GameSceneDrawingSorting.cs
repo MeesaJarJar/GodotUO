@@ -11,6 +11,7 @@ using GUO.Renderer;
 using GUO.Utility;
 using GUO.Compat;
 using System;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace GUO.Game.Scenes
@@ -32,11 +33,59 @@ namespace GUO.Game.Scenes
         };
 
         private sbyte _maxGroundZ;
+        // PORT DEVIATION (GUO): perf. Which quarter of the resident chunks
+        // refreshes its physical roof receivers this frame (see the ADR-0049
+        // call in FillGameObjectList).
+        private byte _roofRefreshPhase;
+        // PORT DEVIATION (GUO): objects the gather walk examined this frame.
+        internal static long GatherSeen;
+        // PORT DEVIATION (GUO): chunks that needed a rebuild during this walk.
+        internal static long GatherDirtyChunks;
+        // PORT DEVIATION (GUO): -profile split of GatherSeen, reset with it in
+        // FillGameObjectList. What the walk examined, where each object left it,
+        // and how much of the tile walk the screen-position refresh cost.
+        internal static long GatherSeenLand,
+            GatherSeenStatic,
+            GatherSeenMulti,
+            GatherSeenOther;
+        internal static long GatherMoved,
+            GatherInMesh;
+        internal static long GatherCullX,
+            GatherCullY,
+            GatherCullZ,
+            GatherCullAlpha,
+            GatherCullOther;
+        internal static long GatherPass;
+        internal static double GatherPosMs,
+            GatherWalkMs;
+        // PORT DEVIATION (GUO): -profile split of the Gather stage outside the
+        // tile walk: per chunk, the lookup and its skip tests, the reuse
+        // decision, BeginChunkWalk, EndChunkWalk (WidenZ's own share counted
+        // again inside it, so the figures nest), the mesh visibility reset and
+        // the resident-roof/instanced bookkeeping. GatherRestMs is what none of
+        // them covers, GatherLoopMs the whole chunk loop.
+        internal static double GatherLookupMs,
+            GatherReuseMs,
+            GatherBeginMs,
+            GatherEndMs,
+            GatherZScanMs,
+            GatherMeshResetMs,
+            GatherPostMs,
+            GatherRestMs,
+            GatherLoopMs;
+        internal static long GatherChunks,
+            GatherChunksSkipCleared,
+            GatherChunksSkipMask,
+            GatherChunksSkipOffScreen,
+            GatherChunksWalked,
+            GatherZScanObjects;
         private int _maxZ;
         private Vector2 _minPixel,
             _maxPixel,
             _lastCamOffset;
         private bool _noDrawRoofs;
+        internal bool SpeedNoDrawRoofs => _noDrawRoofs;
+        internal int SpeedMaxDrawZ => _maxZ;
         private Point _offset,
             _maxTile,
             _minTile,
@@ -348,6 +397,9 @@ namespace GUO.Game.Scenes
             }
         }
 
+        private static bool OutdoorVegetation(GameObject obj, in StaticTiles data) =>
+            data.IsFoliage || (obj is Multi multi && multi.IsVegetation);
+
         private bool ProcessAlpha(
             GameObject obj,
             ref readonly StaticTiles itemData,
@@ -356,7 +408,10 @@ namespace GUO.Game.Scenes
         {
             allowSelection = true;
 
-            if (obj.Z >= _maxZ)
+            // PORT DEVIATION (GUO): outdoor vegetation is never part of a roofed
+            // interior, so the roof cutoff must not fade or hide it. Trees on a
+            // hill above the roof height were disappearing next to houses.
+            if (obj.Z >= _maxZ && !OutdoorVegetation(obj, in itemData))
             {
                 bool changed;
 
@@ -374,7 +429,7 @@ namespace GUO.Game.Scenes
                     return false;
                 }
             }
-            else if (_noDrawRoofs && itemData.IsRoof)
+            else if (ShouldFadeRoof(obj, itemData))
             {
                 if (_alphaChanged)
                 {
@@ -400,6 +455,10 @@ namespace GUO.Game.Scenes
 
             return true;
         }
+
+        // Global "hide roof tiles" parity only: no automatic cutaway.
+        private bool ShouldFadeRoof(GameObject obj, in StaticTiles data) => data.IsRoof && _noDrawRoofs;
+
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private byte GetGradientCotAlpha(GameObject obj)
@@ -612,11 +671,13 @@ namespace GUO.Game.Scenes
             if (maxObjectZ > maxZ)
             {
                 retValue = itemData.Height != 0 && maxObjectZ - maxZ < height;
+                GatherCullZ++;
                 return 2;
             }
 
             if (screenY < _minPixel.Y || screenY > _maxPixel.Y)
             {
+                GatherCullY++;
                 return 1;
             }
 
@@ -635,7 +696,14 @@ namespace GUO.Game.Scenes
                 {
                     obj.AlphaHue = GetGradientCotAlpha(obj);
                     if (obj.AlphaHue > 0)
+                    {
                         PushToRenderQueue(obj, true, allowSelection);
+                        GatherPass++;
+                    }
+                    else
+                    {
+                        GatherCullAlpha++;
+                    }
                     return 0;
                 }
 
@@ -662,6 +730,7 @@ namespace GUO.Game.Scenes
                     else
                         SelectedObject.Object = obj;
                 }
+                GatherPass++;
                 return 0;
             }
 
@@ -695,7 +764,14 @@ namespace GUO.Game.Scenes
             {
                 obj.AlphaHue = GetGradientCotAlpha(obj);
                 if (obj.AlphaHue > 0)
+                {
                     PushToRenderQueue(obj, true, allowSelection);
+                    GatherPass++;
+                }
+                else
+                {
+                    GatherCullAlpha++;
+                }
                 return 0;
             }
 
@@ -711,6 +787,7 @@ namespace GUO.Game.Scenes
                 );
 
             PushToRenderQueue(obj, isShadow, allowSelection);
+            GatherPass++;
             return 0;
         }
 
@@ -878,17 +955,30 @@ namespace GUO.Game.Scenes
 
             for (; obj != null; obj = obj.TNext)
             {
-                if (!obj.InChunkMesh) _walkDynamic = true; // PORT DEVIATION (GUO): ChunkReuse
+                GatherSeen++;
+                // PORT DEVIATION (GUO): -profile split, composition and meshed.
+                if (obj.InChunkMesh) GatherInMesh++;
+                else _walkDynamic = true; // PORT DEVIATION (GUO): ChunkReuse
+                if (obj is Land) GatherSeenLand++;
+                else if (obj is Static) GatherSeenStatic++;
+                else if (obj is Multi) GatherSeenMulti++;
+                else GatherSeenOther++;
                 // PORT DEVIATION (GUO): _forcePositions, see FillGameObjectList.
                 if (UpdateDrawPosition || _forcePositions || obj.IsPositionChanged)
                 {
+                    // PORT DEVIATION (GUO): -profile split, the refresh's share.
+                    // A clock read only while the profile gump measures.
+                    long posAt = PerfStages.Enabled ? Stopwatch.GetTimestamp() : 0;
                     obj.UpdateRealScreenPosition(_offset.X, _offset.Y);
+                    if (posAt != 0) GatherPosMs += Stopwatch.GetElapsedTime(posAt).TotalMilliseconds;
+                    GatherMoved++;
                 }
 
                 int screenX = obj.RealScreenPosition.X;
 
                 if (screenX < _minPixel.X || screenX > _maxPixel.X)
                 {
+                    GatherCullX++;
                     break;
                 }
 
@@ -907,15 +997,22 @@ namespace GUO.Game.Scenes
                         {
                             int adjustedY = screenY + (meshLand.Z << 2) - (meshLand.MinZ << 2);
                             if (adjustedY < _minPixel.Y || screenY > _maxPixel.Y)
+                            {
+                                GatherCullY++;
                                 continue;
+                            }
                         }
                         else if (screenY < _minPixel.Y || screenY > _maxPixel.Y)
                         {
+                            GatherCullY++;
                             continue;
                         }
 
                         if (maxObjectZ > maxZ)
+                        {
+                            GatherCullZ++;
                             return false;
+                        }
 
                         // Simplified alpha for land (no itemData needed)
                         if (obj.Z > _maxGroundZ)
@@ -925,7 +1022,10 @@ namespace GUO.Game.Scenes
                                 : obj.AlphaHue != 0;
 
                             if (!changed)
+                            {
+                                GatherCullAlpha++;
                                 break;
+                            }
                         }
                         else if (_alphaChanged && obj.AlphaHue != 0xFF)
                         {
@@ -941,12 +1041,20 @@ namespace GUO.Game.Scenes
                             mesh.Land.SetVisible(obj.MeshSpriteIndex, obj.AlphaHue);
                             ApplyMeshHue(obj, mesh.Land, gatherInputs);
                             TrySelectObject(obj, true);
+                            GatherPass++;
+                        }
+                        else
+                        {
+                            GatherCullAlpha++;
                         }
                         continue;
                     }
 
                     if (screenY < _minPixel.Y || screenY > _maxPixel.Y)
+                    {
+                        GatherCullY++;
                         continue;
+                    }
 
                     // Static or Multi — meshed objects are never foliage/trees/internal/animated
                     ref StaticTiles meshItemData = ref (obj is Static meshStatic
@@ -969,7 +1077,7 @@ namespace GUO.Game.Scenes
                     // Simplified ProcessAlpha for meshed statics: skip IsFoliage branch (never true)
                     bool meshAllowSelection = true;
                     bool meshFadingOut = false;
-                    if (obj.Z >= _maxZ)
+                    if (obj.Z >= _maxZ && !OutdoorVegetation(obj, in meshItemData))
                     {
                         bool changed = _alphaChanged
                             ? CalculateAlpha(ref obj.AlphaHue, 0)
@@ -978,22 +1086,25 @@ namespace GUO.Game.Scenes
                         if (!changed)
                         {
                             if (gpu) mesh.Instances.SetDrawn(gpuIndex, false);
+                            GatherCullAlpha++;
                             continue;
                         }
 
                         meshFadingOut = true;
                         meshAllowSelection = false;
                     }
-                    else if (_noDrawRoofs && meshItemData.IsRoof)
+                    else if (ShouldFadeRoof(obj, meshItemData))
                     {
                         if (_alphaChanged && !CalculateAlpha(ref obj.AlphaHue, 0))
                         {
                             if (gpu) mesh.Instances.SetDrawn(gpuIndex, false);
+                            GatherCullAlpha++;
                             continue;
                         }
                         if (obj.AlphaHue == 0)
                         {
                             if (gpu) mesh.Instances.SetDrawn(gpuIndex, false);
+                            GatherCullAlpha++;
                             continue;
                         }
 
@@ -1019,6 +1130,7 @@ namespace GUO.Game.Scenes
                     if (obj.AlphaHue == 0)
                     {
                         if (gpu) mesh.Instances.SetDrawn(gpuIndex, false);
+                        GatherCullAlpha++;
                         continue;
                     }
 
@@ -1029,6 +1141,7 @@ namespace GUO.Game.Scenes
                     if (maxObjectZ > maxZ)
                     {
                         if (gpu) mesh.Instances.SetDrawn(gpuIndex, false);
+                        GatherCullZ++;
                         continue;
                     }
 
@@ -1042,6 +1155,7 @@ namespace GUO.Game.Scenes
                             QueueInstanced(obj, mesh, gpuIndex, false);
                         else
                             PushToRenderQueue(obj, true, false);
+                        GatherPass++;
                         continue;
                     }
 
@@ -1062,6 +1176,11 @@ namespace GUO.Game.Scenes
                                 QueueInstanced(obj, mesh, gpuIndex, meshAllowSelection);
                             else
                                 PushToRenderQueue(obj, true, meshAllowSelection);
+                            GatherPass++;
+                        }
+                        else
+                        {
+                            GatherCullAlpha++;
                         }
                         continue;
                     }
@@ -1078,6 +1197,7 @@ namespace GUO.Game.Scenes
                                 : Unsafe.As<Multi>(obj).IsVegetation))
                         {
                             mesh.Instances.SetDrawn(gpuIndex, false);
+                            GatherCullOther++;
                             continue;
                         }
 
@@ -1101,6 +1221,7 @@ namespace GUO.Game.Scenes
                         }
 
                         TrySelectObject(obj, gpuSelect);
+                        GatherPass++;
                         continue;
                     }
 
@@ -1119,6 +1240,7 @@ namespace GUO.Game.Scenes
                     }
 
                     TrySelectObject(obj, meshAllowSelection && !(meshCot && gatherInputs.MouseInsideCot));
+                    GatherPass++;
                     continue;
                 }
 
@@ -1129,11 +1251,13 @@ namespace GUO.Game.Scenes
 
                         if (maxObjectZ > maxZ)
                         {
+                            GatherCullZ++;
                             return false;
                         }
 
                         if (screenY > _maxPixel.Y)
                         {
+                            GatherCullY++;
                             continue;
                         }
 
@@ -1145,6 +1269,7 @@ namespace GUO.Game.Scenes
 
                         if (screenY < _minPixel.Y)
                         {
+                            GatherCullY++;
                             continue;
                         }
 
@@ -1153,6 +1278,7 @@ namespace GUO.Game.Scenes
                             false,
                             true
                         );
+                        GatherPass++;
                         break;
                     case Static staticc:
                         {
@@ -1160,11 +1286,13 @@ namespace GUO.Game.Scenes
 
                             if (itemData.IsInternal)
                             {
+                                GatherCullOther++;
                                 continue;
                             }
 
                             if (!IsFoliageVisibleAtSeason(ref itemData, _world.Season))
                             {
+                                GatherCullOther++;
                                 continue;
                             }
 
@@ -1176,11 +1304,13 @@ namespace GUO.Game.Scenes
                                 )
                             )
                             {
+                                GatherCullAlpha++;
                                 continue;
                             }
 
                             if (itemData.IsFoliage && profile.TreeToStumps)
                             {
+                                GatherCullOther++;
                                 continue;
                             }
 
@@ -1190,6 +1320,7 @@ namespace GUO.Game.Scenes
                                 && profile.HideVegetation
                             )
                             {
+                                GatherCullOther++;
                                 continue;
                             }
 
@@ -1205,6 +1336,7 @@ namespace GUO.Game.Scenes
 
                             if (itemData.IsInternal)
                             {
+                                GatherCullOther++;
                                 continue;
                             }
 
@@ -1216,6 +1348,7 @@ namespace GUO.Game.Scenes
                                 )
                             )
                             {
+                                GatherCullAlpha++;
                                 continue;
                             }
 
@@ -1223,11 +1356,13 @@ namespace GUO.Game.Scenes
                             {
                                 if (itemData.IsFoliage && profile.TreeToStumps)
                                 {
+                                    GatherCullOther++;
                                     continue;
                                 }
 
                                 if (multi.IsVegetation && profile.HideVegetation)
                                 {
+                                    GatherCullOther++;
                                     continue;
                                 }
                             }
@@ -1243,6 +1378,7 @@ namespace GUO.Game.Scenes
                             // PORT DEVIATION (GUO): --perf-static-world (PerfProbe.StaticWorld).
                             if (GUO.Host.PerfProbe.StaticWorld && !ReferenceEquals(mobile, _world.Player))
                             {
+                                GatherCullOther++;
                                 continue;
                             }
 
@@ -1252,6 +1388,7 @@ namespace GUO.Game.Scenes
 
                             if (maxObjectZ > maxZ)
                             {
+                                GatherCullZ++;
                                 return false;
                             }
 
@@ -1265,11 +1402,13 @@ namespace GUO.Game.Scenes
                                 )
                             )
                             {
+                                GatherCullAlpha++;
                                 continue;
                             }
 
                             if (screenY < _minPixel.Y || screenY > _maxPixel.Y)
                             {
+                                GatherCullY++;
                                 continue;
                             }
 
@@ -1280,6 +1419,7 @@ namespace GUO.Game.Scenes
                                 false,
                                 allowSelection
                             );
+                            GatherPass++;
                             break;
                         }
 
@@ -1288,6 +1428,7 @@ namespace GUO.Game.Scenes
                             // PORT DEVIATION (GUO): --perf-static-world (PerfProbe.StaticWorld).
                             if (GUO.Host.PerfProbe.StaticWorld)
                             {
+                                GatherCullOther++;
                                 continue;
                             }
 
@@ -1299,6 +1440,7 @@ namespace GUO.Game.Scenes
 
                             if (!item.IsCorpse && itemData.IsInternal)
                             {
+                                GatherCullOther++;
                                 continue;
                             }
 
@@ -1315,6 +1457,7 @@ namespace GUO.Game.Scenes
 
                             if (!item.IsMulti && !IsFoliageVisibleAtSeason(ref itemData, _world.Season))
                             {
+                                GatherCullOther++;
                                 continue;
                             }
 
@@ -1326,6 +1469,7 @@ namespace GUO.Game.Scenes
                                 )
                             )
                             {
+                                GatherCullAlpha++;
                                 continue;
                             }
 
@@ -1335,6 +1479,7 @@ namespace GUO.Game.Scenes
                                 && profile.TreeToStumps
                             )
                             {
+                                GatherCullOther++;
                                 continue;
                             }
 
@@ -1347,11 +1492,13 @@ namespace GUO.Game.Scenes
 
                             if (maxObjectZ > maxZ)
                             {
+                                GatherCullZ++;
                                 return itemData.Height != 0 && maxObjectZ - maxZ < height;
                             }
 
                             if (screenY < _minPixel.Y || screenY > _maxPixel.Y)
                             {
+                                GatherCullY++;
                                 continue;
                             }
 
@@ -1376,6 +1523,7 @@ namespace GUO.Game.Scenes
                                     true
                                 );
                             }
+                            GatherPass++;
 
                             break;
                         }
@@ -1384,6 +1532,7 @@ namespace GUO.Game.Scenes
                         // PORT DEVIATION (GUO): --perf-static-world (PerfProbe.StaticWorld).
                         if (GUO.Host.PerfProbe.StaticWorld)
                         {
+                            GatherCullOther++;
                             continue;
                         }
 
@@ -1394,11 +1543,13 @@ namespace GUO.Game.Scenes
                                 out _
                             ))
                         {
+                            GatherCullAlpha++;
                             continue;
                         }
 
                         if (screenY < _minPixel.Y || screenY > _maxPixel.Y)
                         {
+                            GatherCullY++;
                             continue;
                         }
 
@@ -1412,6 +1563,7 @@ namespace GUO.Game.Scenes
                             false,
                             false
                         );
+                        GatherPass++;
                         break;
                 }
             }

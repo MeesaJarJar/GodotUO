@@ -209,6 +209,9 @@ internal sealed partial class PregameScreen : Node
 
         _time += delta;
         _frames++;
+        // PORT DEVIATION (GUO): prewarm gump upscales for the login painting
+        // and every panel, not just the gumps a player opens.
+        try { Client.Game?.UO?.Gumps?.PrewarmSrStep(4); } catch { }
         KeepDeckWindow();
         Resize();
         Paint();
