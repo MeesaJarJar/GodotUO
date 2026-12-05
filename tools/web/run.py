@@ -183,7 +183,7 @@ def dotnet_wasm_workloads(private: Path | None = None) -> tuple[bool, str]:
     have = [line.split()[0] for line in out.splitlines() if line.strip().startswith("wasm")]
     if have:
         return True, ", ".join(have)
-    return False, "no wasm-* workload installed"
+    return False, "no wasm-* workload installed (run: dotnet workload install wasm-tools-net9)"
 
 
 # ---------------------------------------------------------------------------
