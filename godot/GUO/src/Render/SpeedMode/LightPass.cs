@@ -351,9 +351,10 @@ internal sealed partial class OrderedWorldDevice
         FreeSpeedSet(ref _speedLightSet); FreeSpeedSet(ref _speedAmbientSet); Free(ref _speedCurvesBuffer); Free(ref _speedReachSampler);
         Free(ref _speedLightPipeline); Free(ref _speedLightShader);
         Free(ref _speedLightFramebuffer); Free(ref _speedLight);
-        // PORT DEVIATION (GUO): sun shafts own a pipeline, sampler and set.
-        Free(ref _shaftsPipeline); Free(ref _shaftsShader); Free(ref _shaftsSampler);
-        if (_shaftsSet.IsValid) { Free(ref _shaftsSet); }
-        _shaftsMask = default;
+        // PORT DEVIATION (GUO): sun shafts own a pipeline, shader and two sets.
+        Free(ref _shaftsPipeline); Free(ref _shaftsShader);
+        if (_shaftsSet0.IsValid) Free(ref _shaftsSet0);
+        if (_shaftsSet2.IsValid) Free(ref _shaftsSet2);
+        _shaftsBoundSurface = _shaftsBoundDepth = _shaftsBoundParameters = default;
     }
 }

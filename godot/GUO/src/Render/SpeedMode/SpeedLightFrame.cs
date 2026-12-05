@@ -32,10 +32,9 @@ internal sealed class SpeedLightFrame
     internal Vector2I Origin,TargetSize;
     // Borrowed RD views; default means no contribution from that optional pass.
     internal Rid LampShadowAtlas,SunMask;
-    // PORT DEVIATION (GUO): volumetric sun shafts. Direction is the unit
-    // screen-space vector toward the sun (iso: world x-y, x+y); colour is the
-    // sun tint at this time of day.
-    internal Vector2 SunScreenDirection;
+    // PORT DEVIATION (GUO): volumetric sun shafts. The march runs in tile space,
+    // so this is the unit 3D direction toward the sun; colour is the sun tint.
+    internal Vector3 SunDirection3;
     internal Vector3 SunColour = Vector3.One;
     internal Rid StructuralSunDepth,StructuralSunParameters;
     internal Rid StructuralLampDepth,StructuralLampParameters;

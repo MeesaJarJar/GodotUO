@@ -164,13 +164,18 @@ internal partial class GameScene
             sky = (pinned.Direction, pinned.Length, pinned.Strength, "profile-angle");
         }
         SpeedSunSource=sky.Source;
-        // PORT DEVIATION (GUO): the shaft march runs in screen space. The iso
-        // projection maps world (x, y) to screen (x - y, x + y); `Direction` is
-        // the light's travel direction, so negate it to point at the sun.
+        // PORT DEVIATION (GUO): the shaft march runs in tile space. `Direction`
+        // is the 2D shadow offset (the horizontal travel of the light), so the
+        // azimuth comes from it and the vertical from the cycle's elevation.
         {
             var d = sky.Direction;
-            var screen = new Vector2(-(d.X - d.Y), -(d.X + d.Y));
-            frame.SunScreenDirection = screen.LengthSquared() > 1e-6f ? screen.Normalized() : Vector2.Zero;
+            float horizontal = MathF.Sqrt(d.X * d.X + d.Y * d.Y);
+            float elevation = Math.Clamp(cycle.ElevationDeg, 1f, 89f) * MathF.PI / 180f;
+            frame.SunDirection3 = horizontal > 1e-4f
+                ? new Vector3(-d.X / horizontal * MathF.Cos(elevation),
+                              -d.Y / horizontal * MathF.Cos(elevation),
+                              MathF.Sin(elevation))
+                : new Vector3(0f, 0f, 1f);
             frame.SunColour = timeOfDay ? cycle.Tint : Vector3.One;
         }
         float appliedBrightness = timeOfDay
