@@ -378,24 +378,12 @@ void main() {
     // certifies visibility below; the polar map draws the real shadow.
     if(pc.screen_mode.w>0.5 && kind==1) shadow=min(shadow,1.0-clamp(texelFetch(mobile_mask,ivec2(gl_FragCoord.xy),0).r,0.0,1.0));
     float lit=pc.colour_energy.w*falloff*visibility*shadow;
-    // PORT DEVIATION (GUO): light shafts on every lamp (option, pc.unused.w).
-    // A radial streak field in the lamp's own quad: no extra pass, no geometry,
-    // and it works for every light including the pointer light. Screen-space by
-    // design -- these are drawn light, not volumetric scattering.
-    if(pc.unused.w>0.001) {
-        vec2 c=pc.rect.xy+pc.rect.zw*0.5;
-        vec2 d=gl_FragCoord.xy-c;
-        float r=length(d)/max(1.0,min(pc.rect.z,pc.rect.w)*0.5);
-        float ang=atan(d.y,d.x);
-        // Twelve soft spokes, slowly rotating with the light's own phase.
-        float spoke=0.5+0.5*sin(ang*12.0+pc.origin_curve.x*0.7+pc.origin_curve.y*0.9);
-        spoke=spoke*spoke*spoke;
-        float reach=clamp(1.0-r,0.0,1.0);
-        // PORT DEVIATION (GUO): the shipped 0.75 was invisible on a real lamp
-        // (a ~4% lift over the pool); 2.5 at 100% is a shaft you can see, and
-        // the option still scales it to nothing at 0%.
-        lit+=spoke*reach*reach*pc.unused.w*2.5;
-    }
+    // PORT DEVIATION (GUO): the radial lamp starburst that used to live here is
+    // gone. It was a fixed 12-spoke decal stamped in each light's quad: the same
+    // pattern for every lamp, never occluded (it lit through walls), and its
+    // phase was the light's tile, so it never moved. Raising its gain made that
+    // obvious rather than better. pc.unused.w still gates the projected sun
+    // mask above (sun light through a window), which is the real shaft path.
     // PORT DEVIATION (GUO): the same screen-space AO darkens lamp light, so the
     // option still does something on a lamp-lit night. Slightly gentler than on
     // ambient: a lamp already has a strong falloff, and a full 0.45 multiplier
