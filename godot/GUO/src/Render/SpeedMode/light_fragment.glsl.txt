@@ -391,7 +391,10 @@ void main() {
         float spoke=0.5+0.5*sin(ang*12.0+pc.origin_curve.x*0.7+pc.origin_curve.y*0.9);
         spoke=spoke*spoke*spoke;
         float reach=clamp(1.0-r,0.0,1.0);
-        lit+=spoke*reach*reach*pc.unused.w*0.75;
+        // PORT DEVIATION (GUO): the shipped 0.75 was invisible on a real lamp
+        // (a ~4% lift over the pool); 2.5 at 100% is a shaft you can see, and
+        // the option still scales it to nothing at 0%.
+        lit+=spoke*reach*reach*pc.unused.w*2.5;
     }
     // PORT DEVIATION (GUO): the same screen-space AO darkens lamp light, so the
     // option still does something on a lamp-lit night. Slightly gentler than on
