@@ -381,7 +381,7 @@ public partial class GuoOptionsFlowProbe : Node
             var guo = options.Children.OfType<ScrollArea>().Where(a => a.Page == 13).ToList();
             Check(guo.Count == 1, "page 13 exists");
             var texts = guo.SelectMany(a => All<NiceButton>(a)).Select(b => b.TextLabel.Text).ToList();
-            foreach (var t in new[] { "Lighting and shadows...", "Weather and ambience...", "World map..." })
+            foreach (var t in new[] { "Lighting and shadows...", "Weather and ambience...", "World map and water..." })
                 Check(texts.Contains(t), "page 13 button: " + t + " (have " + string.Join("|", texts) + ")");
             foreach (var f in new[] { "_gridContainers", "_gridSlotSize", "_enhancedHD" })
                 Check(F<Control>(options, f) != null, "relocated control built: " + f);
@@ -405,7 +405,7 @@ public partial class GuoOptionsFlowProbe : Node
                 var t = s.GetType();
                 rows.Add(((string)t.GetField("Page").GetValue(s), (string)t.GetField("Label").GetValue(s), t.GetField("Kind").GetValue(s).ToString()));
             }
-            foreach (var l in new[] { "Lighting and shadows...", "Weather and ambience...", "World map..." })
+            foreach (var l in new[] { "Lighting and shadows...", "Weather and ambience...", "World map and water..." })
                 Check(rows.Any(r => r.Page == "GUO" && r.Label == l && r.Kind == "Action"), "Modern GUO Action row: " + l);
             Check(!rows.Any(r => r.Label.StartsWith("Realtime lights") || r.Label.StartsWith("UO+ effects")), "no Realtime lights / UO+ effects rows remain");
             Check(!rows.Any(r => r.Label == "Water"), "no Water row on Modern (moved into World panel)");
@@ -424,7 +424,10 @@ public partial class GuoOptionsFlowProbe : Node
         SpeedModeDebug.Probe = false;
         Check(!SpellLighting.Enabled(p), "speed-only profile + speed mode inactive: spell lights off");
         p.RealtimeLights = true;
-        Check(SpellLighting.Enabled(p), "realtime-only: spell lights enabled");
+        // PORT DEVIATION (GUO): RealtimeLights is retired (ADR-0039); the retired
+        // flag alone must not turn spell bursts on.
+        var retired = new Profile { RealtimeLights = true, LightingSpeedMode = false };
+        Check(!SpellLighting.Enabled(retired), "realtime-only (retired): spell lights stay off");
     }
 
     private static object ModernRow(System.Collections.IList list, string page, string label)
@@ -461,7 +464,7 @@ public partial class GuoOptionsFlowProbe : Node
             var list = (System.Collections.IList)typeof(GUO.Input.Touch.Modern.ModernOptions).GetField("_settings", Inst).GetValue(view);
             var cases = new[]
             {
-                ("Lighting and shadows...", GuoSection.Lighting), ("Weather and ambience...", GuoSection.Weather), ("World map...", GuoSection.World),
+                ("Lighting and shadows...", GuoSection.Lighting), ("Weather and ambience...", GuoSection.Weather), ("World map and water...", GuoSection.World),
             };
             foreach (var (label, section) in cases)
             {

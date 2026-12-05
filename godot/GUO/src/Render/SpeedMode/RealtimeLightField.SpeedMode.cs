@@ -39,18 +39,20 @@ internal sealed partial class RealtimeLightField
     internal void BeginSpeedReach(bool blockersChanged=true)
     {
         LastDeferred=0;
+        // PORT DEVIATION (GUO): a grid rebuild used to invalidate every cached
+        // reach at once, so each light recomputed an expensive map (radius 11
+        // at 388% range is a 100x100 field) in the same frame. Refresh at most
+        // two stale maps per frame instead; the rest keep last frame's map
+        // until their turn. The budget refills every frame, not only on a
+        // geometry change: otherwise maps deferred on the change frame would
+        // never be picked up again until the next change.
+        _reachRefreshBudget=ReachRefreshBudget;
         if(blockersChanged) {
             long start=System.Diagnostics.Stopwatch.GetTimestamp();
             _speedHash=HashBlockers();
             SpeedHashTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             SpeedHashCalls++;
             _speedHash^=((ulong)(uint)_width<<32)|(uint)_height;
-            // PORT DEVIATION (GUO): a grid rebuild used to invalidate every cached
-            // reach at once, so each light recomputed an expensive map (radius 11
-            // at 388% range is a 100x100 field) in the same frame. Refresh at most
-            // two stale maps per frame instead; the rest keep last frame's map
-            // until their turn.
-            _reachRefreshBudget=2;
         }
         // Frame clock for reach aging. The speed path never calls Prepare, so
         // without this the cache had no aging at all and grew until the old

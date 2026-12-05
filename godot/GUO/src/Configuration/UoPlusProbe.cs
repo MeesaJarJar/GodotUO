@@ -70,7 +70,10 @@ public partial class UoPlusProbe : Node
                 "Defaults also clears flags unavailable in this build");
             RealtimeLightEffects.Add(100u, 1, 1, 0, 3, Colors.White, 1000);
             var lights = new RealtimeLightField.Source[64];
-            copy.RealtimeLights = true;
+            // PORT DEVIATION (GUO): spell bursts follow lighting speed mode (ADR-0048);
+            // the retired RealtimeLights flag no longer gates them.
+            GUO.Renderer.SpeedMode.SpeedModeDebug.Probe = true;
+            copy.LightingSpeedMode = true;
             UoPlusOptions.Set(copy, UoPlusFeature.SpellLights, true, 100);
             for (int i = 0; i < 32; i++) SpellLighting.Emit(copy, 100, Game.Data.GraphicEffectType.Moving, 0x36D4, 2, 2, 0);
             Check(RealtimeLightEffects.Count == 17, "full density preserves spell cap plus generic hook");
@@ -83,6 +86,7 @@ public partial class UoPlusProbe : Node
             Check(SpellLighting.Emit(copy, 100, Game.Data.GraphicEffectType.Moving, 0x36D4, 2, 2, 0) == 0, "zero density suppresses spell producer");
             Check(RealtimeLightEffects.Collect(200, lights, 0, includeSpells: SpellLighting.Enabled(copy)) == 1
                 && lights[0].X == 1, "disable clears spells and preserves generic hooks");
+            GUO.Renderer.SpeedMode.SpeedModeDebug.Probe = false;
             RealtimeLightEffects.Clear();
             GD.Print("[UO+ options] PASS: defaults, legacy profiles, independent persisted flags/densities, clamps, zero density, build availability, spell density, disable all");
             return true;
