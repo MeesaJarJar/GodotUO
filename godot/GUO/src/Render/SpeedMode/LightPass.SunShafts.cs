@@ -90,25 +90,15 @@ internal sealed partial class OrderedWorldDevice
             && _shaftsBoundParameters == parameters) return;
         if (_shaftsSet2.IsValid) Free(ref _shaftsSet2);
 
-        // The set must declare every binding the light shader's set 2 does, even
-        // the ones the march never reads, or the layout does not match.
-        Rid polar = frame.LampShadowAtlas.IsValid ? frame.LampShadowAtlas : _surfaceColor;
-        Rid sun = frame.SunMask.IsValid ? frame.SunMask : _surfaceColor;
-        Rid lampDepth = frame.StructuralLampDepth.IsValid ? frame.StructuralLampDepth : _surfaceColor;
-        Rid lampParameters = frame.StructuralLampParameters.IsValid
-            ? frame.StructuralLampParameters
-            : _speedEmptyStructuralParameters;
-        using var a = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 0 }, polar);
-        using var b = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 1 }, sun);
-        using var c = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 2 }, _surfaceColor);
+        // Exactly the two bindings this shader declares. Godot builds a set's
+        // layout from the shader it is created with, so handing it the light
+        // shader's seven bindings makes the draw invalid and nothing reaches
+        // the target.
         using var d = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 3 }, structuralDepth);
         using var e = new RDUniform { UniformType = RD.UniformType.StorageBuffer, Binding = 4 };
         e.AddId(parameters);
-        using var f = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 5 }, lampDepth);
-        using var g = new RDUniform { UniformType = RD.UniformType.StorageBuffer, Binding = 6 };
-        g.AddId(lampParameters);
         _shaftsSet2 = _rd.UniformSetCreate(
-            new Godot.Collections.Array<RDUniform> { a, b, c, d, e, f, g }, _shaftsShader, 2);
+            new Godot.Collections.Array<RDUniform> { d, e }, _shaftsShader, 2);
         Require(_shaftsSet2, "sun shafts shadow set");
         _shaftsBoundDepth = structuralDepth;
         _shaftsBoundParameters = parameters;

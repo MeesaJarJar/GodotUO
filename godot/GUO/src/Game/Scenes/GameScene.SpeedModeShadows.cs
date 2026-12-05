@@ -37,6 +37,7 @@ internal partial class GameScene
     internal static long SpeedWindowVerifyFrames,SpeedWindowVerifyMismatches,SpeedWindowVerifyObjects;
 
     private static string _lastShaftGates = string.Empty;
+    private static string _lastPhysicalKey = string.Empty;
 
     /// <summary>Why the window/god-ray walk is (not) running, once per change.</summary>
     private static void LogShaftGates(bool windows, bool sunShadows, float strength)
@@ -207,6 +208,21 @@ internal partial class GameScene
                 new PhysicalRect(x,y,PhysicalWorldBuilder.MaxSide,PhysicalWorldBuilder.MaxSide));
             if(sun && sky.Strength>0) inputs.PhysicalSun=PhysicalSunProjection.Create(inputs.PhysicalWorld,
                 new N2(frame.Origin.X,frame.Origin.Y),sky.Direction,sky.Length,sky.Strength);
+        }
+        // PORT DEVIATION (GUO): the structural sun (and therefore every sun
+        // shadow and shaft) needs a physical world snapshot. Say whether one was
+        // produced, once per change, instead of leaving it to guesswork.
+        {
+            string physicalKey = $"{inputs.PhysicalWorld != null}|{inputs.PhysicalSun != null}|{inputs.Sun.Count}";
+            if (physicalKey != _lastPhysicalKey)
+            {
+                _lastPhysicalKey = physicalKey;
+                GUO.Utility.Logging.Log.Info(
+                    $"[physical] world={(inputs.PhysicalWorld != null ? "yes" : "no")} " +
+                    $"sun={(inputs.PhysicalSun != null ? "yes" : "no")} casters={inputs.Sun.Count} " +
+                    $"speed_active={GUO.Renderer.SpeedMode.SpeedModeDebug.Active} " +
+                    $"supported={GUO.Renderer.SpeedMode.SpeedModeDebug.Supported}");
+            }
         }
         N2 ray=sky.Direction;
         Vector2 direction=new(ray.X-ray.Y,ray.X+ray.Y);

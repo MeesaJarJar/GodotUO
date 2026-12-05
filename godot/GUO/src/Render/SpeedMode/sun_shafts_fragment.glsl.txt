@@ -50,7 +50,11 @@ void main() {
     // Only a physical receiver inside the structural domain casts a march; a
     // non-physical surface would read "visible" at every step and paint a flat
     // wash instead of a shaft.
-    if ((packed & 256) == 0) { out_colour = vec4(0.0, 0.0, 0.0, 0.0); return; }
+    // The march needs the structural shadow map to cover this pixel's air. A
+    // surface outside the map would read "visible" at every step and paint a
+    // flat wash, so require the first step to be inside the domain instead of
+    // the physical bit (which land never carries here).
+    if (!in_domain(surface.xyz + dir * step_len)) { out_colour = vec4(0.0); return; }
 
     vec3 dir = pc.direction.xyz;
     int steps = int(pc.params.z + 0.5);
