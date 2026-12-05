@@ -82,6 +82,9 @@ uniform float ui_gump_pass = 0.0;
 // upstream's; art_light defaults to upstream's fixed direction.
 uniform float art_relief = 0.0;
 uniform vec3 art_light = vec3(0.0, 0.70710678, 0.70710678);
+// PORT DEVIATION (GUO): the Depth World's specular strength, so one slider
+// drives the canvas highlight too.
+uniform float art_specular = 1.0;
 
 varying vec4 packed_hue;
 
@@ -276,13 +279,13 @@ vec4 uo_shade(vec4 color, vec2 screen_uv, vec2 screen_pixel_size) {
 	// walls too (the multiplicative term alone cannot lift them).
 	if (art_relief > 0.0 && ui_gump_pass < 0.5 && mode != LAND && mode != LAND_COLOR
 			&& mode != LIGHTS && mode != SHADOW && mode != SPECTRAL) {
-		float flat = max(get_light_n(vec3(0.0, 0.0, 1.0)), 0.05);
-		color.rgb *= get_light_n(art_n) / flat;
+		float flat_light = max(get_light_n(vec3(0.0, 0.0, 1.0)), 0.05);
+		color.rgb *= get_light_n(art_n) / flat_light;
 
 		vec3 half_vector = normalize(normalize(art_light) + vec3(0.0, 0.0, 1.0));
 		float spec_flat = pow(max(dot(vec3(0.0, 0.0, 1.0), half_vector), 0.0), 24.0);
 		float spec = pow(max(dot(art_n, half_vector), 0.0), 24.0) - spec_flat;
-		color.rgb += vec3(max(spec, 0.0) * art_relief * 0.9);
+		color.rgb += vec3(max(spec, 0.0) * art_relief * art_specular * 0.9);
 	}
 
 	if (water_floor) {

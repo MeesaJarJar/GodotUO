@@ -48,6 +48,10 @@ internal static class ArtNormals
         float relief = Relief(profile);
         Vector3 light = LightDirection(profile);
         batcher.SetGlobalUniform("art_relief", relief);
+        // PORT DEVIATION (GUO): the Depth World specular slider drives the
+        // canvas highlight too, so one control covers both paths.
+        batcher.SetGlobalUniform("art_specular",
+            profile == null ? 1f : Math.Clamp(profile.SpeedModeSpecular, 0, 200) * 0.01f);
         batcher.SetGlobalUniform("art_light", light);
 
         string signature = $"{relief:0.00}|{light.X:0.000},{light.Y:0.000},{light.Z:0.000}";

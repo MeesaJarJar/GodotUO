@@ -369,13 +369,13 @@ namespace GUO.Game.Scenes
                 // 100% is unity, 200% is 2; additive lamp sprites are
                 // untouched. The procedural land shader also receives the
                 // slider, so 0% is black away from lamps; 200% can clip.
-                // Desktop gets the simulated day; the browser keeps the
-                // stored Sun / moon slider untouched (web is out of scope).
-                int ambientPercent = System.OperatingSystem.IsBrowser()
-                    ? (profile?.SpeedModeAmbientBrightness ?? 100)
-                    : GUO.Renderer.SpeedMode.Shadows.SunCycle.AmbientPercent(profile);
+                // PORT DEVIATION (GUO): the browser now follows the simulated
+                // day too, so the canvas path's ambient matches the Depth
+                // World's. (It used to keep the stored Sun / moon slider,
+                // which left web out of parity.)
+                int ambientPercent = GUO.Renderer.SpeedMode.Shadows.SunCycle.AmbientPercent(profile);
                 float daylight = ClassicDaylightMultiplier(ambientPercent);
-
+                Vector3 ambientTint = GUO.Renderer.SpeedMode.Shadows.SunCycle.AmbientTint(profile);
                 // PORT DEVIATION (GUO): the target's geometry is retained in
                 // world-anchored pixels. Only a structural change rebuilds it:
                 // a new/missing target, a world-grid rebuild (content stamps or
@@ -442,7 +442,7 @@ namespace GUO.Game.Scenes
                         // CPU prep only: reach maps (cache hits while walking),
                         // ambient and source metadata. The fine sum/encode is
                         // this frame's compute dispatch, run at FramePreDraw.
-                        _rtField.Prepare(ambientLevel, sources, daylight, soften, nightFloor);
+                        _rtField.Prepare(ambientLevel, sources, daylight, soften, nightFloor, ambientTint);
                         long u0 = RealtimeLightsDebug.Stamp();
                         bool submitted = _rtGpuField.Submit(_rtField);
                         uploadMs = RealtimeLightsDebug.Ms(u0, RealtimeLightsDebug.Stamp());
@@ -454,7 +454,7 @@ namespace GUO.Game.Scenes
                     }
                     else
                     {
-                        _rtField.Compute(ambientLevel, sources, daylight, soften, nightFloor);
+                        _rtField.Compute(ambientLevel, sources, daylight, soften, nightFloor, ambientTint);
                     }
 
                     int bytes = _rtField.FineWidth * _rtField.FineHeight * 4;

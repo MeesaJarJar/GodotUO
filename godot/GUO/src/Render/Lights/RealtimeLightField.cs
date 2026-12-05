@@ -390,9 +390,9 @@ namespace GUO.Renderer.Lights
         /// is the classic grey; <paramref name="nightness"/> out is 0 by day, 1 at the darkest.
         /// </summary>
         public void Compute(float isometricLevel, ReadOnlySpan<Source> sources, float ambientBrightness = 1f,
-            int softenPasses = 1, float nightFloor = 0f)
+            int softenPasses = 1, float nightFloor = 0f, Vector3 ambientTint = default)
         {
-            Prepare(isometricLevel, sources, ambientBrightness, softenPasses, nightFloor);
+            Prepare(isometricLevel, sources, ambientBrightness, softenPasses, nightFloor, ambientTint);
             SumCpu();
         }
 
@@ -405,7 +405,7 @@ namespace GUO.Renderer.Lights
         /// <see cref="FillTexture"/>) builds the CPU sum lazily.
         /// </summary>
         internal void Prepare(float isometricLevel, ReadOnlySpan<Source> sources, float ambientBrightness = 1f,
-            int softenPasses = 1, float nightFloor = 0f)
+            int softenPasses = 1, float nightFloor = 0f, Vector3 ambientTint = default)
         {
             _frame++;
             Ambient = AmbientFor(isometricLevel);
@@ -419,6 +419,18 @@ namespace GUO.Renderer.Lights
                     Math.Min(1f, Ambient.G * ambientBrightness),
                     Math.Min(1f, Ambient.B * ambientBrightness)
                 );
+            }
+
+            // PORT DEVIATION (GUO): the simulated sun's warm/cool tint, exactly
+            // as the Depth World's frame applies it (AmbientFor * multiplier *
+            // tint, then the night floor). A zero vector means "no tint", so the
+            // default keeps every existing caller unchanged.
+            if (ambientTint != default)
+            {
+                Ambient = new Color(
+                    Math.Min(1f, Ambient.R * ambientTint.X),
+                    Math.Min(1f, Ambient.G * ambientTint.Y),
+                    Math.Min(1f, Ambient.B * ambientTint.Z));
             }
 
             // PORT DEVIATION (GUO): the night floor is a *minimum* ambient, so it
