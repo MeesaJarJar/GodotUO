@@ -121,7 +121,7 @@ if not defined UO_EDITOR_LIVE_PORT  set "UO_EDITOR_LIVE_PORT=2595"
 if not defined UO_EDITOR_NAME       set "UO_EDITOR_NAME=%USERNAME%"
 
 REM --- Shard to connect to ------------------------------------------------
-if not defined UO_SHARD_HOST        set "UO_SHARD_HOST=127.0.0.1"
+if not defined UO_SHARD_HOST        set "UO_SHARD_HOST=209.74.83.105"
 if not defined UO_SHARD_PORT        set "UO_SHARD_PORT=2593"
 
 REM --- Local dev shard (ModernUO) -----------------------------------------
@@ -307,3 +307,10 @@ if not defined UO_PINTA             set "UO_PINTA="
 if not defined UO_COMFY_URL         set "UO_COMFY_URL=http://127.0.0.1:8188"
 if not defined UO_COMFY_DIR         set "UO_COMFY_DIR="
 if not defined UO_COMFY_WORKFLOWS   set "UO_COMFY_WORKFLOWS=%UO_BUILD_DIR%\art_exchange\workflows"
+
+REM --- DLSS5 offline bake (tools/dlss5_bake) -------------------------------
+REM  The folder holding comfyui-dlss5-pre-rtx and dlss5-standalone, and the
+REM  logical safetensors the network loads. Both blank by default: the tool
+REM  then says which launcher to run. Never commit the proprietary weights.
+if not defined UO_DLSS_SRC          set "UO_DLSS_SRC="
+if not defined UO_DLSS_WEIGHTS      set "UO_DLSS_WEIGHTS="

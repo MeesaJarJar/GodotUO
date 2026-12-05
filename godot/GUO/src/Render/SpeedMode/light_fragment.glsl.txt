@@ -3,6 +3,8 @@
 // One nearest surface fetch and one linearly sampled reach fetch per light.
 layout(set=0,binding=0) uniform sampler2D surface_buffer;
 layout(set=0,binding=1,std430) readonly buffer Curves { float curves[]; };
+// PORT DEVIATION (GUO): the art-normal G-buffer (second surface attachment).
+layout(set=0,binding=2) uniform sampler2D normal_buffer;
 layout(set=1,binding=0) uniform sampler2D reach_map;
 layout(set=2,binding=0) uniform sampler2D polar_map;
 layout(set=2,binding=1) uniform sampler2D sun_mask;
@@ -19,6 +21,8 @@ layout(set=2,binding=6,std430) readonly buffer PhysicalLamp {
 layout(push_constant,std430) uniform Light {
     vec4 rect; vec4 world_radius; vec4 colour_energy; vec4 reach_bounds;
     vec4 screen_mode; vec4 origin_curve; vec4 ambient_roof; vec4 unused;
+    // PORT DEVIATION (GUO): x = displacement fringe margin in pixels.
+    vec4 displacement;
 } pc;
 layout(location=0) out vec4 light;
 // STRUCTURAL_LAMP_SAMPLING
@@ -37,32 +41,176 @@ float structural_sun(vec3 position,int packed) {
 }
 // Matches the shadow slice's ShadowSampling contract: nearest row, angular
 // interpolation only; atlas RG = horizontal distance / wall-top UO Z.
-float lamp_shadow(vec3 relative_position,vec2 normal_xy) {
+float lamp_shadow(vec3 relative_position,vec2 normal_xy,bool vertical) {
     int row=int(pc.unused.x);
-    if(pc.unused.z<0.5 || row<0 || row>=64) return 1.0;
+    if(pc.unused.z<0.5 || row<0 || row>=128) return 1.0;
     vec3 p=relative_position+vec3(normal_xy*0.05,0);
     float d=length(p.xy);
     if(d<0.001) return 1.0;
+    // PORT DEVIATION (GUO): a horizontal receiver above the lamp cannot be
+    // shadowed by it. The polar map casts from ground-level walls, so applying
+    // it to roofs and upper floors painted long wedges/rays that never changed
+    // with the light. This exemption is for horizontal receivers (floors/roofs)
+    // only: a vertical face beside a ground lamp must still be shadowed.
+    if(!vertical && p.z>0.1) return 1.0;
+    // PORT DEVIATION (GUO): the light's own local pool is exempt, so a carried
+    // candle pressed against a wall does not go dark at the player's feet. It
+    // is deliberately small (one and a half tiles): the old two-tile disc was
+    // what made every nearby shadow start at a hard ring.
+    if(d<1.5) return 1.0;
     float angle=(atan(p.y,p.x)/6.28318530718+0.5)*256.0-0.5;
     int lo=int(floor(angle)); float weight=fract(angle),result=0.0;
     for(int i=0;i<2;i++) {
         vec2 blocker=texelFetch(polar_map,ivec2((lo+256+i)%256,row),0).rg;
-        float ray_z=pc.world_radius.z+p.z*blocker.x/d;
-        float blocked=smoothstep(blocker.x+0.2,blocker.x+0.2+max(0.001,pc.unused.y*0.1),d);
-        blocked*=1.0-smoothstep(blocker.y,blocker.y+0.5,ray_z);
-        result+=(1.0-0.85*blocked)*(i==0 ? 1.0-weight : weight);
+        float receiver_z=pc.world_radius.z+p.z;
+        // PORT DEVIATION (GUO): a receiver stays occluded for as long as it
+        // sits below the blocker's top. The old test used the sight line's
+        // height at the blocker, which collapses back to the lamp's height with
+        // distance; whenever the blocker's tiledata height was below the lamp
+        // the shadow died about two tiles out and never grew with Light range.
+        // Only a receiver genuinely above the wall top (an upper floor) sees
+        // over it now, so the occlusion footprint follows the light's radius.
+        // PORT DEVIATION (GUO, adapted from UOHD2D PCSS): penumbra grows a
+        // little with the receiver-to-blocker distance, so the 256-direction
+        // shadow map's polygon edge reads as a soft shadow instead of a stair.
+        float pen=max(0.001,pc.unused.y*0.1*(1.0+0.12*d));
+        float blocked=smoothstep(blocker.x+0.2,blocker.x+0.2+pen,d);
+        blocked*=1.0-smoothstep(blocker.y,blocker.y+0.5,receiver_z);
+        result+=(1.0-0.75*blocked)*(i==0 ? 1.0-weight : weight);
     }
     return result;
 }
 void main() {
     vec4 surface=texelFetch(surface_buffer,ivec2(gl_FragCoord.xy),0);
     int packed=int(surface.w+0.5), kind=packed&15;
+    // PORT DEVIATION (GUO): 1px land seam fix. Adjacent land quads can leave a
+    // one-pixel class-0 gap in the surface buffer; a gap would draw only the
+    // ambient term and read as a dark tile grid. Dilate from the nearest
+    // non-empty neighbour so the gap takes the adjacent tile's light.
+    // PORT DEVIATION (GUO): displacement fringe. A static that moves past its
+    // quad beyond the surface G-buffer leaves kind-0 pixels. Within the
+    // displacement margin, take the nearest classified neighbour and its
+    // normal so the moved bricks are lit instead of going black.
+    vec3 dilated_normal=vec3(0,0,1);
+    bool dilated=false;
+    if(kind==0) {
+        ivec2 p=ivec2(gl_FragCoord.xy);
+        int radius=int(pc.displacement.x+0.5);
+        if(radius<=1) {
+            for(int dy=-1;dy<=1&&kind==0;dy++) {
+                for(int dx=-1;dx<=1&&kind==0;dx++) {
+                    if(dx==0&&dy==0) continue;
+                    vec4 s=texelFetch(surface_buffer,p+ivec2(dx,dy),0);
+                    int k=int(s.w+0.5)&15;
+                    if(k!=0) { surface=s; packed=int(s.w+0.5); kind=k;
+                        dilated_normal=texelFetch(normal_buffer,p+ivec2(dx,dy),0).rgb*2.0-1.0;
+                        dilated=true; }
+                }
+            }
+        } else {
+            // Eight rays to the margin; only kind-0 fringe pixels run this.
+            for(int d=0;d<8&&kind==0;d++) {
+                float a=float(d)*0.785398;
+                vec2 dir=vec2(cos(a),sin(a));
+                for(int i=1;i<=radius&&kind==0;i++) {
+                    ivec2 off=ivec2(dir*float(i));
+                    vec4 s=texelFetch(surface_buffer,p+off,0);
+                    int k=int(s.w+0.5)&15;
+                    if(k!=0) { surface=s; packed=int(s.w+0.5); kind=k;
+                        dilated_normal=texelFetch(normal_buffer,p+off,0).rgb*2.0-1.0;
+                        dilated=true; }
+                }
+            }
+        }
+    }
+    // PORT DEVIATION (GUO): screen-space ambient occlusion (option), shared by
+    // the ambient output and every lamp. It used to scale only the ambient
+    // term, so with sun/moon brightness at 0 (a lamp-lit night) the option did
+    // nothing at all. pc.unused.z is "AO on" in the ambient pass; the lamp pass
+    // has no free slot in unused (it carries the shadow row and atlas flag), so
+    // the flag rides in ambient_roof.w there, which the lamp branch leaves 0.
+    bool aoOn=pc.screen_mode.z<0.0 ? pc.unused.z>0.5 : pc.ambient_roof.w>0.5;
+    float ao=1.0;
+    if(aoOn) {
+        // PORT DEVIATION (GUO): the ambient pass keeps the full 8x3 horizon; a
+        // lamp pass uses a 4x2 one. A wide lamp quad covers half a million
+        // pixels, so at 24 taps of a 32-byte surface buffer the lamps were the
+        // frame's entire GPU cost on a 4070 while the ambient pass, once per
+        // frame, is cheap. Contact darkening reads the same at this scale.
+        bool ambientPass=pc.screen_mode.z<0.0;
+        int dirs=ambientPass ? 8 : 4;
+        int steps=ambientPass ? 3 : 2;
+        ivec2 p=ivec2(gl_FragCoord.xy);
+        float z0=surface.z; float occ=0.0;
+        for(int d=0;d<8;d++) {
+            if(d>=dirs) break;
+            float a=float(d)*0.785398;
+            vec2 dir=vec2(cos(a),sin(a));
+            for(int s=1;s<=3;s++) {
+                if(s>steps) break;
+                vec4 n=texelFetch(surface_buffer,p+ivec2(dir*(float(s)*6.0)),0);
+                if(int(n.w+0.5)==0) continue;
+                float run=float(s)*6.0/22.0;
+                float rise=(n.z-z0)/22.0;
+                occ+=clamp(rise/max(run,0.05),0.0,1.0)/float(s);
+            }
+        }
+        ao=1.0-clamp(occ/float(dirs)*0.9,0.0,0.55);
+    }
     if(pc.screen_mode.z<0.0) {
-        float roof=(packed&16)!=0 ? pc.ambient_roof.w : 1.0;
-        float sun=pc.unused.w>0.5 && kind==1 ? 1.0-clamp(texelFetch(sun_mask,ivec2(gl_FragCoord.xy),0).r,0.0,1.0) : 1.0;
+        // PORT DEVIATION (GUO): the roof share was a per-tile flag, so the
+        // eaves stepped from full daylight to 72% on a tile boundary (the hard
+        // bright band along a wall). Average the flag over one tile instead.
+        ivec2 rp=ivec2(gl_FragCoord.xy);
+        float roof=0.0;
+        for(int ry=-1;ry<=1;ry++) for(int rx=-1;rx<=1;rx++) {
+            vec4 rs=texelFetch(surface_buffer,rp+ivec2(rx,ry),0);
+            roof+=(int(rs.w+0.5)&16)!=0 ? pc.ambient_roof.w : 1.0;
+        }
+        roof/=9.0;
+        float sun=1.0;        if(pc.unused.w>0.5 && kind==1) {
+            // PORT DEVIATION (GUO): the projected sun mask rasterises the
+            // silhouette per tile and leaves a one-pixel seam on the land grid.
+            // A 3x3 average softens the seam without the bright one-pixel rim a
+            // min-erosion produced along every shadow edge (the "edge highlight"
+            // when sun/moon shadows were on).
+            // PORT DEVIATION (GUO): the mask is one texel per tile, so a 3x3
+            // fetch only hid 1-pixel seams and left a 22-px staircase on every
+            // diagonal edge. A 5x5 tent softens the step across a tile without
+            // eroding the shadow (an erosion would put a bright rim on it).
+            ivec2 sp=ivec2(gl_FragCoord.xy);
+            float m=0.0;
+            float mw=0.0;
+            for(int dy=-2;dy<=2;dy++) for(int dx=-2;dx<=2;dx++) {
+                float w=3.0-abs(float(dx))-abs(float(dy));
+                if(w<=0.0) continue;
+                m+=texelFetch(sun_mask,sp+ivec2(dx,dy),0).r*w;
+                mw+=w;
+            }
+            m/=mw;
+            sun=1.0-clamp(m,0.0,1.0);
+        }
         // Union overlapping occlusion; repeated shadow sources must not multiply
         // the same blocked sun into an artificially black patch.
-        sun=min(sun,structural_sun(surface.xyz,packed));
+        // PORT DEVIATION (GUO): stretched land stores a per-tile corner receiver
+        // position, so the structural sun test steps by a whole tile at the
+        // boundary and leaves a 1px dark grid. Skip the structural term exactly
+        // on the land tile edge (the screen-space sun mask still applies).
+        vec2 sun_frac=fract(surface.xy);
+        bool sun_edge=any(lessThan(sun_frac,vec2(0.02))) || any(greaterThan(sun_frac,vec2(0.98)));
+        if(!sun_edge) {
+            // PORT DEVIATION (GUO): the structural sun depth is one tile coarse,
+            // so a single lookup per land tile paints the terrain grid. Average
+            // the lookup over a wide neighbourhood (the user's "enlarge them a
+            // bit to cover the seams"): tile-to-tile steps blend into a
+            // gradient, while the large shadow shape stays sharp.
+            float st=structural_sun(surface.xyz,packed);
+            st+=structural_sun(surface.xyz+vec3(2.0,0,0),packed);
+            st+=structural_sun(surface.xyz-vec3(2.0,0,0),packed);
+            st+=structural_sun(surface.xyz+vec3(0,2.0,0),packed);
+            st+=structural_sun(surface.xyz-vec3(0,2.0,0),packed);
+            sun=min(sun,st*0.2);
+        }
         // AMBIENT_LIGHT_OUTPUT
     }
     if(kind==0) discard;
@@ -72,26 +220,71 @@ void main() {
     float t=length(physical)/pc.world_radius.w;
     if(t>=1.0) discard;
     vec2 world=surface.xy+pc.origin_curve.xy;
-    // A wall face takes the light of the ground in front of it, never of its own
-    // line: a window tile (which does not block the rays) and a solid wall tile
-    // beside it must read the same reach (owner 2026-11-21: no window dashes).
-    if(kind==2) world.y+=0.375;
-    else if(kind==3) world.x+=0.375;
+    // PORT DEVIATION (GUO, adapted from UOHD2D): a wall's face plane sits on the
+    // tile's +edge, so +0.5 is the air tile the face looks into. The old -0.5
+    // sampled the wall's own (blocker) tile, which read as reach 0 and made
+    // room walls black.
+    if(kind==2) world.y+=0.5;
+    else if(kind==3) world.x+=0.5;
+    else if(kind==7) { world.x+=0.35; world.y+=0.35; }
     vec2 sample_uv=(world-pc.reach_bounds.xy)/pc.reach_bounds.zw;
     int structural=structural_lamp_status(surface.xyz,packed,int(pc.screen_mode.z+0.5));
+    bool verticalFace=kind==2 || kind==3 || kind==4 || kind==7;
+    bool roofPlane=kind==5 || kind==8;
     bool inside_reach=all(greaterThanEqual(sample_uv,vec2(0))) && all(lessThan(sample_uv,vec2(1)));
-    if(structural<0 && !inside_reach) discard;
+    // PORT DEVIATION (GUO): include upright cards (kind 4) and roof planes
+    // (kind 5/8). House/multi walls and many tall statics are classified as
+    // upright cards, not static wall faces.
+    // PORT DEVIATION (GUO): wall/static receivers now use the air tile in front
+    // of the face and the same reach + polar shadow as the floor, so a static in
+    // a dark building is as dark as the floor beneath it. Roof planes keep the
+    // distance + facing exemption (no ground shadow wedges on roofs).
+    bool wallFace=kind==2 || kind==3 || kind==4 || kind==5 || kind==8 || kind==7;
+    if(structural<0 && !inside_reach && !wallFace) discard;
     vec2 reach=inside_reach ? textureLod(reach_map,sample_uv,0.0).rg : vec2(0);
-    // The reach map carries a filtered penumbra (RealtimeLightField.SpeedMode);
-    // smoothstep only shapes its ramp, it no longer re-hardens it.
-    float visibility=smoothstep(0.0,1.0,reach.r)*step(0.001,reach.g);
+    // Four reach samples per tile: a half-texel ramp is exactly 1/8 tile.
+    // PORT DEVIATION (GUO): a wide reach feather turns the tile-quantised
+    // diamond cutoff into a soft radial pool edge.
+    // PORT DEVIATION (GUO): a light with a polar shadow map blurs its coarse
+    // reach edge over about half a tile, so the tile-quantised "vision area"
+    // boundary reads as a soft edge instead of a staircase. The polar map draws
+    // the real geometry edge on top. Lights without a shadow row keep the hard
+    // exact reach.
+    bool shadowMapped=pc.unused.z>0.5 && pc.unused.x>=0.0;
+    float reachValue=shadowMapped ? reach.g : reach.r;
+    if(shadowMapped) {
+        vec2 texel=2.0/vec2(textureSize(reach_map,0));
+        reachValue=(reachValue*2.0
+            +textureLod(reach_map,sample_uv+vec2(texel.x,0),0.0).g
+            +textureLod(reach_map,sample_uv-vec2(texel.x,0),0.0).g
+            +textureLod(reach_map,sample_uv+vec2(0,texel.y),0.0).g
+            +textureLod(reach_map,sample_uv-vec2(0,texel.y),0.0).g)/6.0;
+    }
+    float visibility=smoothstep(0.05,0.95,reachValue)*step(0.001,reach.g);
+    // PORT DEVIATION (GUO, adapted from UOHD2D): roof planes are a receiver by
+    // distance + facing only. The floor reach grid stops at the wall line, so
+    // roofs take the lamp without the ground reach shadow.
+    if(roofPlane) visibility=1.0;
+    // PORT DEVIATION (GUO): a receiver above the lamp cannot be occluded by the
+    // ground reach map, which describes what the lamp sees across the floor it
+    // stands on. A paver "roof" is not roof-flagged, so it is class 1 and used
+    // to take that map: the lamp's footprint was painted on the roof as a soft
+    // blob. Height, not class, is what makes the reach irrelevant here.
+    if(surface.z > pc.world_radius.z + 2.0) visibility=1.0;
     // Certified segments supersede the old top-only reach grid. Multiplying
     // both would keep a raised beam's false ground shadow even when clear.
-    if(structural>=0) visibility=1.0;
+    // PORT DEVIATION (GUO): the structural lamp test sees a vertical face itself
+    // as a qualified opaque hit, so its certified result is self-referential and
+    // must not force walls/cards visible.
+    if(structural>=0 && !verticalFace) visibility=1.0;
     int curve=int(pc.origin_curve.z+0.5);
     float falloff;
     if(curve==0) falloff=1.0-t;
-    else if(curve==1) { float k=1.0-t*t; falloff=k*k; }
+    // PORT DEVIATION (GUO): curve B was (1 - t^2)^2, whose inner plateau made
+    // a large-radius light read as a flat disc. A linear ramp keeps a real
+    // gradient and, crucially, still shows light out to the full radius, so
+    // the Light range setting is visibly larger.
+    else if(curve==1) falloff=1.0-t;
     else if(curve==2) { float k=1.0-t*t; falloff=k*k/(1.0+8.0*t*t); }
     else if(curve==3) falloff=1.0-t*t;
     else if(curve==4) { float k=clamp((1.0-t)/0.4,0.0,1.0); falloff=k*k*(3.0-2.0*k); }
@@ -101,17 +294,109 @@ void main() {
         falloff=mix(curves[first+index],curves[first+index+1],fract(f));
     }
     float facing=1.0;
+    float specular=0.0;
     vec3 direction=normalize(physical+vec3(0,0,0.00001));
-    // Wrapped Lambert: a face turned away from the light takes none of it.
-    if(kind==2) facing=clamp((direction.y+0.25)/1.25,0.0,1.0);
-    else if(kind==3) facing=clamp((direction.x+0.25)/1.25,0.0,1.0);
+    // PORT DEVIATION (GUO): origin_curve.w is the normal-map flag and, when
+    // set, the static relief strength (0 = off; 1 = the baked slope; 3 =
+    // the default exaggerated look). Session-only, from -normalstrength or
+    // --normal-strength. Never saved to the profile.
+    bool normalMapped=pc.origin_curve.w>0.0;
+    float normalStrength=max(pc.origin_curve.w,1.0);
+    vec3 surfaceNormal=vec3(0,0,1);
+    if(normalMapped) {
+        // PORT DEVIATION (GUO): per-pixel art normal (option). The surface pass
+        // writes the sprite's baked tangent-space normal at the same texel; a
+        // sprite with no map reads the flat (128,128,255) page block, which
+        // decodes to +Z. Off: the class-based facing below is unchanged.
+        vec3 n=texelFetch(normal_buffer,ivec2(gl_FragCoord.xy),0).rgb*2.0-1.0;
+        n=normalize(n+vec3(0,0,0.00001));
+        if(dilated) n=normalize(dilated_normal);
+        // PORT DEVIATION (GUO): floors. The tile-scale clamp moved to the
+        // surface pass, before its art-luminance bump; here the stored normal
+        // is used as written, then blended to flat by Floor normal relief.
+        if(kind==1 || kind==6) {
+            // PORT DEVIATION (GUO): floor relief is per texel. The surface
+            // pass writes the art-luminance slope (the cobbles) into the
+            // G-buffer; the old 3x3 average and 0.35 slope clamp here ran per
+            // light, flattened that detail back to one facet per land tile,
+            // and cost 8 fetches per light. Use the stored normal directly.
+            // Floor normal relief still blends to flat at 0.
+            n=normalize(n+vec3(0,0,0.00001));
+            n=normalize(mix(vec3(0,0,1),n,clamp(pc.ambient_roof.z,0.0,1.0)));
+        }
+        else {
+            // PORT DEVIATION (GUO): static relief strength (ADR-0048 normal
+            // maps). The bake stores xy as a slope against z=1, so scaling xy
+            // steepens the apparent protrusion before N·L with every lamp and
+            // the specular term. No UV offset: sprite art shares atlas pages
+            // and a displaced fetch would bleed into a neighbour. Floors keep
+            // their own Floor normal relief control above, so this applies to
+            // walls, doors, uprights and roofs.
+            n=normalize(vec3(n.xy*normalStrength,n.z));
+        }
+        surfaceNormal=n;
+        facing=max(0.2,abs(dot(n,direction)));
+    }
+    else if(kind==2) facing=max(0.2,direction.y);
+    else if(kind==3) facing=max(0.2,direction.x);
     else if(kind==4) facing=max(0.2,dot(direction,normalize(vec3(1,1,0))));
-    // Upward-facing receivers (ground, floors, roofs) are lit only from above:
-    // a lamp below a roof never lights the roof's top (owner 2026-11-21).
-    if(kind==1 || kind==5 || kind==6) facing*=smoothstep(-3.0,3.0,delta.z);
-    vec2 normal_xy=kind==2 ? vec2(0,1) : kind==3 ? vec2(1,0) : vec2(0);
-    float shadow=lamp_shadow(surface.xyz-pc.world_radius.xyz,normal_xy);
-    if(structural>=0) shadow=structural==1 ? 0.0 : 1.0;
+    // PORT DEVIATION (GUO): kind 7 is a two-face wall whose orientation the
+    // neighbourhood cannot resolve. It used to fall through with facing=1.0,
+    // so those segments rendered full-bright beside correctly shaded ones.
+    else if(kind==7) facing=max(0.2,dot(direction,normalize(vec3(1,1,0))));
+    if(normalMapped && pc.ambient_roof.x>0.001) {
+        // Blinn-Phong per light; the 2.5D camera looks straight down +Z.
+        // (The lamp pass reuses ambient_roof for specular strength, gloss and
+        // floor relief; the ambient branch returns before this code.)
+        vec3 halfDir=normalize(direction+vec3(0,0,1));
+        float gloss=max(2.0,pc.ambient_roof.y);
+        float ndh=max(dot(surfaceNormal,halfDir),0.0);
+        specular=pow(ndh,gloss)*(gloss+8.0)*0.125*pc.ambient_roof.x;
+    }
+    vec2 normal_xy=kind==2 ? vec2(0,1) : kind==3 ? vec2(1,0) : kind==7 ? vec2(0.7071,0.7071) : vec2(0);
+    // PORT DEVIATION (GUO): the 0.5-tile normal offset clears the wall's own
+    // polar blocker (the internal 0.05 offset is below the 0.2 blocker
+    // threshold), and verticalFace lets the shadow apply to a face above the
+    // ground lamp.
+    vec3 shadow_position=surface.xyz;
+    if(kind==2) shadow_position.y+=0.5;
+    else if(kind==3) shadow_position.x+=0.5;
+    else if(kind==7) { shadow_position.x+=0.35; shadow_position.y+=0.35; }
+    float shadow=lamp_shadow(shadow_position-pc.world_radius.xyz,normal_xy,verticalFace);
+    // PORT DEVIATION (GUO, adapted from UOHD2D S2d): a light with a polar map
+    // draws the real wall edge itself, so the floor must not also take the hard
+    // per-tile reach shadow: that band is what stopped ~2 tiles short of the
+    // light. Covered floors are shadowed too, so an interior keeps its shadows
+    // but they follow the polar map out to the light's radius.
+    // PORT DEVIATION (GUO): roof planes keep their distance + facing exemption
+    // from the polar shadow; walls/cards now take it like the floor.
+    if(roofPlane) shadow=1.0;
+    // PORT DEVIATION (GUO): the structural lamp's binary "blocked" result is
+    // NOT a shadow. Inside a covered building it reports the cover above the
+    // lamp as a blocker, which turned every receiver past its 2-tile local
+    // exemption into a fixed hard disc (the Brit Bank circle). It still
+    // certifies visibility below; the polar map draws the real shadow.
     if(pc.screen_mode.w>0.5 && kind==1) shadow=min(shadow,1.0-clamp(texelFetch(mobile_mask,ivec2(gl_FragCoord.xy),0).r,0.0,1.0));
-    light=vec4(pc.colour_energy.rgb*(pc.colour_energy.w*falloff*facing*visibility*shadow),0);
+    float lit=pc.colour_energy.w*falloff*visibility*shadow;
+    // PORT DEVIATION (GUO): light shafts on every lamp (option, pc.unused.w).
+    // A radial streak field in the lamp's own quad: no extra pass, no geometry,
+    // and it works for every light including the pointer light. Screen-space by
+    // design -- these are drawn light, not volumetric scattering.
+    if(pc.unused.w>0.001) {
+        vec2 c=pc.rect.xy+pc.rect.zw*0.5;
+        vec2 d=gl_FragCoord.xy-c;
+        float r=length(d)/max(1.0,min(pc.rect.z,pc.rect.w)*0.5);
+        float ang=atan(d.y,d.x);
+        // Twelve soft spokes, slowly rotating with the light's own phase.
+        float spoke=0.5+0.5*sin(ang*12.0+pc.origin_curve.x*0.7+pc.origin_curve.y*0.9);
+        spoke=spoke*spoke*spoke;
+        float reach=clamp(1.0-r,0.0,1.0);
+        lit+=spoke*reach*reach*pc.unused.w*0.75;
+    }
+    // PORT DEVIATION (GUO): the same screen-space AO darkens lamp light, so the
+    // option still does something on a lamp-lit night. Slightly gentler than on
+    // ambient: a lamp already has a strong falloff, and a full 0.45 multiplier
+    // reads as a dirty smear at the pool edge.
+    lit*=mix(1.0,ao,0.8);
+    light=vec4(pc.colour_energy.rgb*(lit*facing+lit*specular),0);
 }

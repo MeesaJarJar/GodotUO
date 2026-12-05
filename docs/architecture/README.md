@@ -47,13 +47,8 @@ it is taken even if its file has not landed yet.
 | 0036 | Recorded audio packs | main |
 | 0037 | Water render modes | work/water-20261018 (proposed) |
 | 0038 | Packet mods and the mod ABI | work/modding-mod02-20261018 (proposed) |
-| 0039 | [Realtime Lights, a tile-grid light field for the 2D world](ADR-0039-realtime-lights.md) | Drawing path retired 2026-11-14 (owner decision); shared light core kept for ADR-0048. Was Proposed, 2026-10-19 |
 | 0040 | One Input page for keyboard and mouse, controller and touch | work/input-05-20261018 (proposed) |
-| 0042 | [UO+ ambient biome particles](ADR-0042-ambient-particles.md) | Proposed for owner review, 2026-10-20; merging remains an owner decision |
-| 0043 | [ordered RenderingDevice world prototype](ADR-0043-ordered-rendering-device-lab.md) | owner-authorized L4 experiment, off by default (2026-10-23 document status) |
 | 0044 | Depth World: the world drawn with ClassicUO's depth rules on RenderingDevice | docs/adr-0044-cuo-depth-world-20261026 (accepted 2026-10-26) |
-| 0045 | [Bounded local overview and whole-facet zoom](ADR-0045-wide-zoom-overview.md) | Accepted by Moshu, 2026-10-27 (document status) |
-| 0046 | [Map paging in Labs: stable page facets, bounded residency](ADR-0046-map-paging-lab.md) | Proposed; L4 Labs experiment, off by default |
 | 0047 | Bounded item-art capacity with explicit content profiles | work/art-capacity-20261028 (proposed; offline contract only) |
 | 0048 | Lighting speed mode with a native surface buffer | work/guo-lighting-next-20261031 (opt-in; qualification ongoing) |
 | 0049 | Physical structure and native receivers for enhanced lighting | work/guo-lighting-next-20261031 (Britain implementation authorized 2026-10-31) |
@@ -64,5 +59,8 @@ it is taken even if its file has not landed yet.
 | 0054 | [Detect shard map data layouts from the files themselves](ADR-0054-shard-map-data-detection.md) | Proposed, 2026-11-21 (tasks 2393, 2394) |
 | 0055 | [Bounded neighboring-cell reads for authored PZ buildings](ADR-0055-bounded-source-cell-windows.md) | Accepted by the owner, 2026-11-23 (tools layer) |
 | 0056 | [Native MUL animation frame decoder](ADR-0056-native-mul-animation-decoder.md) | Rejected by the owner, 2026-11-24 (not adopted) |
+| 0057 | [Volumetric water surface](ADR-0057-volumetric-water.md) | parallel branch (proposed; file present) |
+| 0058 | [Neural terrain variants in Labs](ADR-0058-neural-terrain-variants.md) | work/terrain-variants-20261122 (accepted; L4 experiment) |
+| 0059 | [Shard-authoritative NPC text-to-speech](ADR-0059-server-npc-tts.md) | work/server-tts-20261203 (implemented; desktop + web) |
 
-Next free: 0056.
+Next free: 0060 (0045 is the wide-zoom overview ADR; 0046 is reserved by the map paging lab branch).

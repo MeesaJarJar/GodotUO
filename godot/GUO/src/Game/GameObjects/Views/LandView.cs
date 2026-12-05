@@ -63,7 +63,6 @@ namespace GUO.Game.GameObjects
                         posY,
                         hueVec,
                         depth,
-                        GUO.Renderer.Water.WaterRender.UpstreamWobble(ProfileManager.CurrentProfile) && TileData.IsWet,
                         ThemedVariant
                     );
                 }
@@ -123,8 +122,6 @@ namespace GUO.Game.GameObjects
                     : ShaderHueTranslator.SHADER_NONE;
             }
             hueVec.Z = 1f;
-            // PORT DEVIATION (GUO): Wet land under a water style (ADR-0037).
-            hueVec.Y += GUO.Renderer.Water.WaterRender.Flag(TileData.IsWet);
 
             return hueVec;
         }
@@ -138,7 +135,9 @@ namespace GUO.Game.GameObjects
                 Rectangle uv = default;
                 if (texture != null)
                 {
-                    uv = new Rectangle(0, 0, ThemedVariant.Width, ThemedVariant.Height);
+                    // PORT DEVIATION (GUO): theme files are whole images; the L4
+                    // lab serves cells of an atlas page. One field carries both.
+                    uv = ThemedVariant.Uv;
                 }
                 else
                 {
@@ -156,47 +155,28 @@ namespace GUO.Game.GameObjects
                     // dest footprint at 1/k, chosen filter for HD only.
                     // Native art keeps Nearest; Auto uses nearest mipmaps
                     // unless HD scale equals the current zoom.
-                    if (ThemedVariant == null && Client.Game.UO.Arts.TryGetHd(true, Graphic, out Godot.Texture2D hdTex, out Rectangle hdUv, out _, out _))
+#if GUO_LABS
+                    // Loose flat land is not meshed, so it has no CUSTOM0.w;
+                    // the lab returns a forced per-class material, or null for
+                    // native water/unknown art.
+                    Godot.ShaderMaterial landMaterial = recoveryGroup.HasValue ||
+                        GUO.Renderer.DepthWorldProbe.Enabled
+                        ? null
+                        : GUO.Labs.ProceduralTerrain.ProceduralTerrainLab.MaterialFor(OriginalGraphic);
+#else
+                    Godot.ShaderMaterial landMaterial = null;
+#endif
+                    if (ThemedVariant == null && (Client.Game.UO.Arts.TryGetHd(true, Graphic, out Godot.Texture2D hdTex, out Rectangle hdUv, out _, out _) || Client.Game.UO.Arts.TryGetSr(true, Graphic, out hdTex, out hdUv, out _, out _)))
                     {
                         var pos = new Vector2(posX, posY);
                         var hdScale = new Vector2((float)uv.Width / hdUv.Width, (float)uv.Height / hdUv.Height);
-                        if (GUO.Renderer.Water.WaterRender.UpstreamWobble(ProfileManager.CurrentProfile) && TileData.IsWet)
-                        {
-                            EmitFlat(batcher, recoveryGroup, hdTex, pos, hdUv, hueVec, 0f, Vector2.Zero, hdScale, SpriteEffects.None, depth + 0.5f);
-                            var sin = (float)Math.Sin(Time.Ticks / 1000f);
-                            var cos = (float)Math.Cos(Time.Ticks / 1000f);
-                            var wet = new Vector2(hdScale.X * (1.1f + sin * 0.1f), hdScale.Y * (1.1f + cos * 0.5f * 0.1f));
-                            EmitFlat(batcher, recoveryGroup, hdTex, pos, hdUv, hueVec, 0f, Vector2.Zero, wet, SpriteEffects.None, depth + 0.5f);
-                        }
-                        else
-                        {
-                            EmitFlat(batcher, recoveryGroup, hdTex, pos, hdUv, hueVec, 0f, Vector2.Zero, hdScale, SpriteEffects.None, depth + 0.5f);
-                        }
+                        EmitFlat(batcher, recoveryGroup, hdTex, pos, hdUv, hueVec, 0f, Vector2.Zero, hdScale, SpriteEffects.None, depth + 0.5f, landMaterial);
 
                         return true;
                     }
 
                     var pos2 = new Vector2(posX, posY);
                     var scale = Vector2.One;
-
-                    if (GUO.Renderer.Water.WaterRender.UpstreamWobble(ProfileManager.CurrentProfile) && TileData.IsWet)
-                    {
-                        EmitFlat(batcher, recoveryGroup,
-                            texture,
-                            pos2,
-                            uv,
-                            hueVec,
-                            0f,
-                            Vector2.Zero,
-                            scale,
-                            SpriteEffects.None,
-                            depth + 0.5f
-                        );
-
-                        var sin = (float)Math.Sin(Time.Ticks / 1000f);
-                        var cos = (float)Math.Cos(Time.Ticks / 1000f);
-                        scale = new Vector2(1.1f + sin * 0.1f, 1.1f + cos * 0.5f * 0.1f);
-                    }
 
                     EmitFlat(batcher, recoveryGroup,
                         texture,
@@ -207,7 +187,8 @@ namespace GUO.Game.GameObjects
                         Vector2.Zero,
                         scale,
                         SpriteEffects.None,
-                        depth + 0.5f
+                        depth + 0.5f,
+                        landMaterial
                     );
                 }
             return true;
@@ -215,11 +196,29 @@ namespace GUO.Game.GameObjects
 
         private static void EmitFlat(UltimaBatcher2D batcher, int? recoveryGroup,
             Godot.Texture2D texture, Vector2 position, Rectangle? source, Vector3 hue,
-            float rotation, Vector2 origin, Vector2 scale, SpriteEffects effects, float depth)
+            float rotation, Vector2 origin, Vector2 scale, SpriteEffects effects, float depth,
+            Godot.ShaderMaterial material = null)
         {
             if (recoveryGroup.HasValue)
+            {
+                // PORT DEVIATION (GUO): ordered flat-land replay records its own
+                // native quad; the L4 procedural material is canvas-only.
                 batcher.ReplayOrderedFlatLand(texture, position, source.Value, hue, scale, recoveryGroup.Value);
-            else batcher.Draw(texture, position, source, hue, rotation, origin, scale, effects, depth);
+                return;
+            }
+
+#if GUO_LABS
+            if (material != null)
+            {
+                // PORT DEVIATION (GUO): loose flat land under its per-class
+                // procedural material, one sprite at a time.
+                batcher.DrawLand(texture, position, source, hue, rotation, origin,
+                    scale, effects, depth, material);
+                return;
+            }
+#endif
+
+            batcher.Draw(texture, position, source, hue, rotation, origin, scale, effects, depth);
         }
 
         public override bool CheckMouseSelection()

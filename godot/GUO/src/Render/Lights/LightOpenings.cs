@@ -2,6 +2,7 @@
 // GUO-owned: which window-flagged statics actually let lamp light through.
 // Idea from MeesaJarJar's GodotUO lighting snapshot 495f0775 (BSD-2-Clause);
 // GUO keys on verified graphic ids instead of a name match.
+using System;
 using GUO.Assets;
 
 namespace GUO.Renderer.Lights
@@ -43,5 +44,14 @@ namespace GUO.Renderer.Lights
         /// <summary>The tile's flags with Window cleared for an arrow slit, for flag-based blocker filters.</summary>
         public static TileFlag TransmissionFlags(ushort graphic, TileFlag flags)
             => !ProbeSlitsTransmit && IsArrowSlit(graphic) ? flags & ~TileFlag.Window : flags;
+
+        // PORT DEVIATION (GUO): name-based helpers kept for the lighting snapshot's
+        // call sites, which see the tiledata name rather than the graphic id.
+        internal static bool IsArrowLoop(string name)
+            => name != null && name.Contains("arrow", StringComparison.OrdinalIgnoreCase);
+
+        internal static bool IsLightWindow(bool isWindow, string name)
+            => (isWindow || (name != null && name.Contains("window", StringComparison.OrdinalIgnoreCase)))
+               && !IsArrowLoop(name);
     }
 }

@@ -361,20 +361,24 @@ namespace GUO.Game.GameObjects
                 charSitting
             );
 
-            // Equipment sprites and item lights are submitted only in the body or combined pass.
-            if (IsEmpty)
+            if (!IsEmpty)
             {
-                _drawLayers = null;
-            }
-            else if (Pass != DrawPass.Shadow)
-            {
-                // PORT DEVIATION (GUO): the equipment draw order comes from a cached
-                // MobileDrawLayers in place of upstream's per-frame FindItemByLayer loop;
-                // same layers, same order, same first-duplicate-wins rule.
-                _drawLayers ??= new MobileDrawLayers();
-                foreach (Layer layer in _drawLayers.Read(this, IsFemale || isGargoyle, layerDir))
+                // draw order built from the layer algorithm (PaperdollOrder), keyed on
+                // the equipped item graphics; cloak is then repositioned by facing
+                // direction to match the in-world tables. Stack-allocated, no GC churn.
+                Span<Layer> layers = stackalloc Layer[PaperdollOrder.N];
+                int layerCount = PaperdollOrder.BuildInWorld(this, IsFemale || isGargoyle, layerDir, layers);
+
+                for (int i = 0; i < layerCount; i++)
                 {
-                    Item item = _drawLayers[layer];
+                    Layer layer = layers[i];
+
+                    Item item = FindItemByLayer(layer);
+
+                    if (item == null)
+                    {
+                        continue;
+                    }
 
                     if (IsDead && (layer == Layer.Hair || layer == Layer.Beard))
                     {
@@ -707,8 +711,6 @@ namespace GUO.Game.GameObjects
 
             if (frames.Length == 0)
             {
-                // PORT DEVIATION (GUO): opt-in debug evidence; compiled out of release.
-                if (!hasShadow) Host.MobileRenderTrace.Frame(owner, entity, id, animGroup, dir, frameIndex, 0, "no-frames");
                 return;
             }
 
@@ -723,10 +725,19 @@ namespace GUO.Game.GameObjects
 
             ref var spriteInfo = ref frames[frameIndex % frames.Length];
 
-            // PORT DEVIATION (GUO): distinguish equipment state/frame misses from GPU visibility.
-            if (!hasShadow) Host.MobileRenderTrace.Frame(owner, entity, id, animGroup, dir, frameIndex,
-                frames.Length, spriteInfo.Texture == null ? "no-texture" : "submit");
-            if (!hasShadow) Host.MobileRenderTrace.Sprite(owner, entity, spriteInfo.Texture, spriteInfo.UV);
+            // PORT DEVIATION (GUO): SuperRes 4x for mobile frames -- body,
+            // shadow and sitted draws. A frame's SR texture is the frame alone
+            // (its own origin at 0,0) at exactly 4x, so a slice of it rebases
+            // on the frame's atlas origin and draws with scale 0.25 to land at
+            // native size. No SR frame yet, or the profile off, stays native.
+            Texture2D srTex = null;
+            Rectangle srUv = default;
+            bool hasSr = spriteInfo.Texture != null
+                && spriteInfo.SrKey != 0
+                && Client.Game.UO.Animations.TryGetSrFrame(
+                    spriteInfo.SrKey,
+                    spriteInfo.UV.Width, spriteInfo.UV.Height, null,
+                    out srTex, out srUv, out _, out _);
 
             if (spriteInfo.Texture == null)
             {
@@ -753,13 +764,22 @@ namespace GUO.Game.GameObjects
 
             if (hasShadow)
             {
-                batcher.DrawShadow(
-                    spriteInfo.Texture,
-                    new Vector2(x, y),
-                    spriteInfo.UV,
-                    mirror,
-                    depth
-                );
+                if (hasSr)
+                {
+                    // SR is 4x: the same squashed quad, so the frame's SR slice
+                    // with scale 0.25 sits exactly where the native shadow does.
+                    batcher.DrawShadow(srTex, new Vector2(x, y), srUv, mirror, depth, 0.25f);
+                }
+                else
+                {
+                    batcher.DrawShadow(
+                        spriteInfo.Texture,
+                        new Vector2(x, y),
+                        spriteInfo.UV,
+                        mirror,
+                        depth
+                    );
+                }
             }
             else
             {
@@ -801,15 +821,34 @@ namespace GUO.Game.GameObjects
                     {
                         Vector3 mod = CalculateSitAnimation(y, entity, isHuman, ref spriteInfo);
 
-                        batcher.DrawCharacterSitted(
-                            spriteInfo.Texture,
-                            pos,
-                            rect,
-                            mod,
-                            hueVec,
-                            mirror,
-                            depth + 1f
-                        );
+                        if (hasSr)
+                        {
+                            // The sitted split is ratios of the frame height, so
+                            // the 4x slice with scale 0.25 cuts at the same
+                            // native rows as the native draw.
+                            batcher.DrawCharacterSitted(
+                                srTex,
+                                pos,
+                                srUv,
+                                mod,
+                                hueVec,
+                                mirror,
+                                depth + 1f,
+                                0.25f
+                            );
+                        }
+                        else
+                        {
+                            batcher.DrawCharacterSitted(
+                                spriteInfo.Texture,
+                                pos,
+                                rect,
+                                mod,
+                                hueVec,
+                                mirror,
+                                depth + 1f
+                            );
+                        }
                     }
                     else
                     {
@@ -825,17 +864,43 @@ namespace GUO.Game.GameObjects
 
                         for (int i = 0; i < count; ++i)
                         {
-                            batcher.Draw(
-                                spriteInfo.Texture,
-                                pos,
-                                rect,
-                                hueVec,
-                                0f,
-                                Vector2.Zero,
-                                1f,
-                                mirror ? SpriteEffects.FlipHorizontally : SpriteEffects.None,
-                                depth + 1f + (i * tiles)
-                            );
+                            if (hasSr)
+                            {
+                                // SR is 4x and its texture starts at the frame's
+                                // own origin, so rebase the native slice before
+                                // scaling it and draw it back down to native size.
+                                Rectangle srRect = new Rectangle(
+                                    srUv.X + (rect.X - spriteInfo.UV.X) * 4,
+                                    srUv.Y + (rect.Y - spriteInfo.UV.Y) * 4,
+                                    rect.Width * 4,
+                                    rect.Height * 4
+                                );
+                                batcher.Draw(
+                                    srTex,
+                                    pos,
+                                    srRect,
+                                    hueVec,
+                                    0f,
+                                    Vector2.Zero,
+                                    0.25f,
+                                    mirror ? SpriteEffects.FlipHorizontally : SpriteEffects.None,
+                                    depth + 1f + (i * tiles)
+                                );
+                            }
+                            else
+                            {
+                                batcher.Draw(
+                                    spriteInfo.Texture,
+                                    pos,
+                                    rect,
+                                    hueVec,
+                                    0f,
+                                    Vector2.Zero,
+                                    1f,
+                                    mirror ? SpriteEffects.FlipHorizontally : SpriteEffects.None,
+                                    depth + 1f + (i * tiles)
+                                );
+                            }
 
                             pos.Y += rect.Height;
                             rect.Y += rect.Height;

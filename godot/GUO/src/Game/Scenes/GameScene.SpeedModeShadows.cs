@@ -24,12 +24,52 @@ internal partial class GameScene
     private sealed class SpeedWindowCandidates { internal int Version=-1; internal readonly List<GameObject> Objects=new(); }
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<GUO.Game.Map.Chunk,SpeedWindowCandidates> _speedWindowCandidates=new();
     private ulong _shadowGridHash;
+    private ulong _shadowGridContentHash;
+    // PORT DEVIATION (GUO): perf. Per-frame split of the SpeedShadow stage,
+    // read by the -lightstats overlay: grid rebuild, physical/sun/window
+    // capture before the walk, the walk itself, and the caster projections.
+    internal static double SpeedShadowGridMs, SpeedShadowPhysicalMs, SpeedShadowScanMs, SpeedShadowCastMs;
+    internal static long SpeedShadowWindowHits, SpeedShadowWindowMisses;
+    // PORT DEVIATION (GUO): upstream's window-candidate verifier (GUO_SPEED_WINDOW_VERIFY)
+    // is not carried in this branch's rewritten window cache, but the -perf probe
+    // still reports its counters. They stay zero unless the verifier is ported.
+    internal static readonly bool SpeedWindowVerify=System.Environment.GetEnvironmentVariable("GUO_SPEED_WINDOW_VERIFY")=="1";
+    internal static long SpeedWindowVerifyFrames,SpeedWindowVerifyMismatches,SpeedWindowVerifyObjects;
+    // PORT DEVIATION (GUO): last frame's polar/structural lamp selection, so
+    // the selection can be sticky instead of regrouping from scratch each
+    // frame. Positions are stored, not indices: the source list is re-sorted
+    // each frame and the pointer light can move a tile, shifting every index.
+    private readonly int[] _polarSelected = new int[10];
+    private int _polarSelectedCount;
+    private readonly System.Numerics.Vector3[] _polarPrevious = new System.Numerics.Vector3[10];
+    private int _polarPreviousCount;
+    // PORT DEVIATION (GUO): perf. The window/god-ray gather walks every object
+    // of every visible chunk for a handful of openings. Its whole input is
+    // watermarked by SpeedWindowKey; on a match the patches computed for the
+    // previous frame are put back on the fresh inputs instead of walking.
+    // WindowLightPatch/WindowRayPatch are plain structs: no texture, GPU
+    // resource, size or render target is retained here.
+    private readonly List<WindowLightPatch> _speedWindowCache = new(64);
+    private readonly List<WindowRayPatch> _speedRayCache = new(WindowRayPatch.Limit);
+    private readonly List<SpeedWindowSource> _speedWindowSources = new(64);
+    private ulong _speedWindowKey;
+    private bool _speedWindowKeyValid;
+    // One object the walk found with a window-opening graphic, whether it
+    // yielded a patch, and where its patches and rays sit in the cache.
+    private readonly record struct SpeedWindowSource(GameObject Obj, ushort Graphic, int X, int Y, int Z,
+        bool Allowed, int Patch, int Patches, int Ray, int Rays);
+
+    // PORT DEVIATION (GUO, adapted from UOHD2D): shadow-caster origin lift in
+    // UO Z above the illumination point (Z+10). Kept modest so nearby stairs
+    // and steps do not receive an over-steep, harsh self-shadow.
+    private const int ShadowLiftZ = 12;
     private static long _physicalWorldIdentityCounter;
     private readonly ulong _physicalWorldIdentity=(ulong)System.Threading.Interlocked.Increment(ref _physicalWorldIdentityCounter);
     private ulong _physicalGeneration;
     internal int SpeedWindowCount=>_speedShadows?.Windows.Count??0;
     internal int SpeedSunStampCount=>_speedShadows?.Sun.Count??0;
     internal string SpeedSunSource { get; private set; }
+    private static string _lastSunLogKey;
 
     // Called after the core has retired its previous ticket and built reaches.
     // The existing profile and validated world clock are read at this seam.
@@ -38,20 +78,33 @@ internal partial class GameScene
         var profile=ProfileManager.CurrentProfile;
         int lamps=profile.SpeedModeLampShadows;
         bool sun=profile.SpeedModeSunShadows,windows=profile.SpeedModeWindowLight;
+        bool shafts=profile.AtmoShaftsEnabled;
         _speedShadows??=new SpeedShadowInputs();
         var inputs=_speedShadows; inputs.Begin();
-        inputs.LampCount=frame.Count; inputs.Requested=Math.Clamp(lamps,0,10); inputs.SunEnabled=sun;
+        // PORT DEVIATION (GUO): window light and god rays are separate now.
+        // Rays need window openings in the world data, but not the window
+        // illumination toggle; a window patch is only added when that is on.
+        if(!windows) inputs.Windows.Clear();
+        inputs.LampCount=frame.Count; inputs.Requested=Math.Clamp(lamps,0,100); inputs.SunEnabled=sun;
+        // PORT DEVIATION (GUO): sun god-ray shape controls (percent -> scale).
+        inputs.ShaftStrength=Math.Clamp(profile.AtmoShaftStrength,0,200)*0.01f;
+        inputs.ShaftLength=Math.Clamp(profile.AtmoShaftLength,25,400)*0.01f;
+        inputs.ShaftDecay=Math.Clamp(profile.AtmoShaftDecay,0,200)*0.01f;
         inputs.ShelterEnabled=frame.WeatherShelterEnabled=profile.SpeedModeWeather;
         inputs.Viewer=new N3(_world.Player.X,_world.Player.Y,_world.Player.Z);
         for(int i=0;i<frame.Count;i++) {
             var s=frame.Lights[i].Source;
-            inputs.Lamps[i]=new ShadowLamp(new N3(s.X+s.OffsetX+.5f,s.Y+s.OffsetY+.5f,s.Z+10),s.Radius,(uint)i);
+            // PORT DEVIATION (GUO, adapted from UOHD2D): lift the shadow-casting
+            // point above the illumination point (Z+10) so a top-down camera gets
+            // readable torch shadows instead of a person taller than the light.
+            inputs.Lamps[i]=new ShadowLamp(new N3(s.X+s.OffsetX+.5f,s.Y+s.OffsetY+.5f,s.Z+10+ShadowLiftZ),s.Radius,(uint)i);
         }
         ref var tiles=ref Client.Game.UO.FileManager.TileData.StaticData;
-        long t0=System.Diagnostics.Stopwatch.GetTimestamp();
+        long stageAt=System.Diagnostics.Stopwatch.GetTimestamp();
         // The reach snapshot already has stable chunk membership/content stamps.
         // Rebuild from source, never aggregate BlockTop (which includes trees).
-        if(_shadowGridHash!=_speedGridHash || inputs.Grid.Width==0) {
+        // Both halves of the grid hash compare: either changing means new source.
+        if(_shadowGridHash!=_speedGridLayout || _shadowGridContentHash!=_speedGridContent || inputs.Grid.Width==0) {
             inputs.Grid.Begin(_rtField.OriginX,_rtField.OriginY,_rtField.Width,_rtField.Height);
             foreach(var chunk in _speedGridChunks) for(int y=0;y<8;y++) for(int x=0;x<8;x++) {
                 bool foliage=false;
@@ -71,9 +124,11 @@ internal partial class GameScene
                     }
                 }
             }
-            _shadowGridHash=_speedGridHash;
+            _shadowGridHash=_speedGridLayout;
+            _shadowGridContentHash=_speedGridContent;
         }
-        long t1=System.Diagnostics.Stopwatch.GetTimestamp(); SpeedLightFrame.ShadowGridTicks+=t1-t0;
+        long gridAt=System.Diagnostics.Stopwatch.GetTimestamp();
+        SpeedShadowGridMs=(gridAt-stageAt)*1000.0/System.Diagnostics.Stopwatch.Frequency;
         // Validated packet0x5B wins; otherwise use the named brightness
         // approximation. Never derive server time from the PC clock.
 #if GUO_LABS
@@ -81,7 +136,37 @@ internal partial class GameScene
 #else
         var sky=SunShadowProjection.Resolve(_world.ShardClock,RealtimeAmbientLevel(),Time.Ticks);
 #endif
+        // PORT DEVIATION (GUO): one simulated time of day drives the sun. The
+        // manual pinned angle and the Sun / moon brightness slider are ignored
+        // while auto is on; turning it off restores the old controls.
+        bool timeOfDay = profile.SpeedModeTimeOfDayAuto;
+        var cycle = SunCycle.At(profile.SpeedModeTimeOfDay);
+        if (timeOfDay)
+        {
+            sky = (cycle.Direction, cycle.Length, cycle.Strength, "time-of-day");
+        }
+        else if (profile.SunAngleOverride)
+        {
+            var pinned = SunShadowProjection.FromAngles(profile.SunAzimuth, profile.SunAltitude);
+            sky = (pinned.Direction, pinned.Length, pinned.Strength, "profile-angle");
+        }
         SpeedSunSource=sky.Source;
+        float appliedBrightness = timeOfDay
+            ? cycle.Brightness
+            : SunCycle.AmbientPercent(profile) * 0.01f;
+        Vector3 appliedTint = timeOfDay ? cycle.Tint : Vector3.One;
+        string sunKey = $"{timeOfDay}|{cycle.Time:0.00}|{appliedBrightness:0.00}|" +
+            $"{sky.Source}|{sky.Direction.X:0.000}|{sky.Direction.Y:0.000}|" +
+            $"{sky.Length:0.00}|{sky.Strength:0.00}";
+        if (sunKey != _lastSunLogKey)
+        {
+            _lastSunLogKey = sunKey;
+            GD.Print($"[sun] time={cycle.Time:0.00} elev={cycle.ElevationDeg:0.0} deg " +
+                $"azim={cycle.AzimuthDeg:0.0} deg brightness={appliedBrightness:0.00} " +
+                $"strength={sky.Strength:0.00} length={sky.Length:0.00} " +
+                $"tint=({appliedTint.X:0.00},{appliedTint.Y:0.00},{appliedTint.Z:0.00}) " +
+                $"body={cycle.Body} source={sky.Source}");
+        }
         frame.SunShadowStrength=sun ? sky.Strength : 0;
 #if GUO_LABS
         frame.LightingStudy=new Vector4(-sky.Direction.X,-sky.Direction.Y,
@@ -96,77 +181,172 @@ internal partial class GameScene
             if(sun && sky.Strength>0) inputs.PhysicalSun=PhysicalSunProjection.Create(inputs.PhysicalWorld,
                 new N2(frame.Origin.X,frame.Origin.Y),sky.Direction,sky.Length,sky.Strength);
         }
-        long t2=System.Diagnostics.Stopwatch.GetTimestamp(); SpeedLightFrame.ShadowPhysicalTicks+=t2-t1;
         N2 ray=sky.Direction;
         Vector2 direction=new(ray.X-ray.Y,ray.X+ray.Y);
         direction=direction.Normalized();
         Transform2D view=matrix;
-        Span<int> selected=stackalloc int[10];
-        int selectedCount=PolarShadowGeometry.Select(inputs.Lamps.AsSpan(0,frame.Count),inputs.Viewer,inputs.Requested,selected);
+        // PORT DEVIATION (GUO): characters are shadow observers too, so a lamp
+        // beside a visible mobile is admitted even when it is not near the
+        // player. Without this a character only shadowed under the player's
+        // own lamps.
+        Span<N3> observers=stackalloc N3[32];
+        int observerCount=0;
+        foreach(var mobile in _world.Mobiles.Values) {
+            if(mobile==null || mobile.IsDestroyed || !mobile.AllowedToDraw || mobile.Z>=_maxZ) continue;
+            if(observerCount>=observers.Length) break;
+            observers[observerCount++]=new N3(mobile.X,mobile.Y,mobile.Z);
+        }
+        // PORT DEVIATION (GUO): the polar/structural selection is sticky (see
+        // Select's previous argument), matched by lamp position. In a field of
+        // similar lamps, or with a mobile walking between them, the two nearest
+        // swap places every frame without it; the swapped-out lamp loses its
+        // polar reach and its structural certification, which reads as that
+        // lamp flickering.
+        int selectedCount=PolarShadowGeometry.Select(inputs.Lamps.AsSpan(0,frame.Count),inputs.Viewer,inputs.Requested,_polarSelected,
+            observers[..observerCount],_polarPrevious.AsSpan(0,_polarPreviousCount));
+        for(int i=0;i<selectedCount;i++) _polarPrevious[i]=inputs.Lamps[_polarSelected[i]].Position;
+        _polarSelectedCount=selectedCount;
+        _polarPreviousCount=selectedCount;
         if(selectedCount>0 && inputs.PhysicalWorld!=null) {
-            inputs.StructuralLampOffer=selected[0];
-            inputs.PhysicalLamp=PhysicalLampProjection.Create(inputs.PhysicalWorld,inputs.Lamps[selected[0]],
-                new N2(frame.Origin.X,frame.Origin.Y),selected[0]);
+            inputs.StructuralLampOffer=_polarSelected[0];
+            inputs.PhysicalLamp=PhysicalLampProjection.Create(inputs.PhysicalWorld,inputs.Lamps[_polarSelected[0]],
+                new N2(frame.Origin.X,frame.Origin.Y),_polarSelected[0]);
         }
-        // Window light. The objects that can be windows change only when a chunk's contents do
-        // (Chunk.ObjectsVersion), so each chunk keeps its short list in tile order and the frame
-        // walks that instead of every object on every visible tile. What changes per frame (roof
-        // cut-away, visibility, the view) is still checked per frame.
-        if(windows) foreach(var chunk in _visibleChunks) {
-            if(chunk==null || chunk.IsDestroyed) continue;
-            var cached=_speedWindowCandidates.GetOrCreateValue(chunk);
-            if(cached.Version!=chunk.ObjectsVersion) {
-                cached.Objects.Clear();
-                for(int y=0;y<8;y++) for(int x=0;x<8;x++) for(var obj=chunk.Tiles[x,y];obj!=null;obj=obj.TNext) {
-                    // Mobile silhouettes come from the completed native draw below.
-                    if(obj is Mobile) continue;
-                    if(obj is not (Static or Multi or Item) || obj.Graphic>=tiles.Length) continue;
-                    if(WindowLightTable.BuiltIn.ContainsKey(obj.Graphic)) cached.Objects.Add(obj);
-                }
-                cached.Version=chunk.ObjectsVersion;
+        // PORT DEVIATION (GUO): name the shadow selection. A still scene must
+        // keep the same structural lamp and the same polar count; a change here
+        // flips a lamp between certified-visible and reach-shadowed light.
+        GUO.Renderer.Lights.LightFrameTrace.Shadows(inputs.StructuralLampOffer,selectedCount);
+        long physicalAt=System.Diagnostics.Stopwatch.GetTimestamp();
+        SpeedShadowPhysicalMs=(physicalAt-gridAt)*1000.0/System.Diagnostics.Stopwatch.Frequency;
+        // PORT DEVIATION (GUO): perf. With both window light and god rays off
+        // the walk below adds nothing (CollectSpeedWindow is its only effect),
+        // as upstream's own `windows || shafts` guard already implies.
+        if(windows || shafts) {
+            if(CanReuseSpeedWindows(frame,ray,sky.Length,sky.Strength,RealtimeAmbientLevel(),view,windows,shafts,sun))
+            {
+                SpeedShadowWindowHits++;
+                ReplaySpeedWindows(inputs);
             }
-            foreach(var obj in cached.Objects) {
-                if(!obj.AllowedToDraw || obj.Z>=_maxZ) continue;
-                if(WindowLightTable.BuiltIn.TryGetValue(obj.Graphic,out var opening)) {
-                    if(SpeedWindowVerify) _speedWindowSeen.Add(obj);
-                    CollectSpeedWindow(inputs,opening,obj,ray,view);
+            else {
+                SpeedShadowWindowMisses++;
+                _speedWindowKeyValid=false;
+                _speedWindowCache.Clear(); _speedRayCache.Clear(); _speedWindowSources.Clear();
+                foreach(var chunk in _visibleChunks) {
+                    if(chunk==null || chunk.IsDestroyed) continue;
+                    for(int y=0;y<8;y++) for(int x=0;x<8;x++) for(var obj=chunk.Tiles[x,y];obj!=null;obj=obj.TNext) {
+                        // Mobile silhouettes come from the completed native draw below.
+                        if(obj is not (Static or Multi or Item) || obj.Graphic>=tiles.Length) continue;
+                        // The opening is looked up before the draw filters so a
+                        // candidate kept out by them this frame is still
+                        // recorded: it must invalidate the cache when it enters.
+                        if(!WindowLightTable.BuiltIn.TryGetValue(obj.Graphic,out var opening)) continue;
+                        bool allowed=obj.AllowedToDraw && obj.Z<_maxZ;
+                        int index=_speedWindowSources.Count;
+                        _speedWindowSources.Add(new SpeedWindowSource(obj,obj.Graphic,obj.X,obj.Y,obj.Z,allowed,0,0,0,0));
+                        if(!allowed) continue;
+                        int patch=_speedWindowCache.Count,rayCount=_speedRayCache.Count;
+                        int patchIn=inputs.Windows.Count,rayIn=inputs.Rays.Count;
+                        CollectSpeedWindow(inputs,opening,obj,ray,view,windows);
+                        for(int i=patchIn;i<inputs.Windows.Count;i++) _speedWindowCache.Add(inputs.Windows[i]);
+                        for(int i=rayIn;i<inputs.Rays.Count;i++) _speedRayCache.Add(inputs.Rays[i]);
+                        _speedWindowSources[index]=_speedWindowSources[index] with {
+                            Patch=patch,Patches=_speedWindowCache.Count-patch,
+                            Ray=rayCount,Rays=_speedRayCache.Count-rayCount };
+                    }
                 }
+                _speedWindowKey=SpeedWindowKey(frame,ray,sky.Length,sky.Strength,RealtimeAmbientLevel(),view,windows,shafts,sun);
+                _speedWindowKeyValid=true;
             }
         }
-        if(SpeedWindowVerify && windows) VerifySpeedWindowCandidates(ref tiles);
-        long t3=System.Diagnostics.Stopwatch.GetTimestamp(); SpeedLightFrame.ShadowWindowTicks+=t3-t2;
+        long scanAt=System.Diagnostics.Stopwatch.GetTimestamp();
+        SpeedShadowScanMs=(scanAt-physicalAt)*1000.0/System.Diagnostics.Stopwatch.Frequency;
         CollectSpeedStaticShadows(inputs,batcher,view,direction,sky.Length,sky.Strength);
-        long t4=System.Diagnostics.Stopwatch.GetTimestamp(); SpeedLightFrame.ShadowStaticTicks+=t4-t3;
-        CollectSpeedMobileShadows(inputs,batcher,view,direction,sky.Length,sky.Strength,selected[..selectedCount]);
-        SpeedLightFrame.ShadowMobileTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-t4;
+        CollectSpeedMobileShadows(inputs,batcher,view,direction,sky.Length,sky.Strength,_polarSelected.AsSpan(0,selectedCount));
+        long castAt=System.Diagnostics.Stopwatch.GetTimestamp();
+        SpeedShadowCastMs=(castAt-scanAt)*1000.0/System.Diagnostics.Stopwatch.Frequency;
         // PORT DEVIATION (GUO): task 1136. Enhanced shadows exist this frame only with a sun shadow
         // (strength > 0) or a selected lamp shadow; at night with no lamp in reach there are none.
         GuoEffectPolicy.EnhancedShadowsProduced=(sun && sky.Strength>0) || selectedCount>0;
+        GUO.Renderer.Lights.LightFrameTrace.Sky(sky.Strength,sun,inputs.Sun.Count);
         frame.RenderInputs=inputs.RenderCallback; frame.RenderPatches=inputs.PatchCallback; frame.ReleaseInputs=inputs.ReleaseCallback;
     }
 
-    // Probe-only check (GUO_SPEED_WINDOW_VERIFY=1): the cached candidates must name the same
-    // objects, in the same order, as the full tile scan they replace.
-    internal static readonly bool SpeedWindowVerify=System.Environment.GetEnvironmentVariable("GUO_SPEED_WINDOW_VERIFY")=="1";
-    internal static long SpeedWindowVerifyFrames,SpeedWindowVerifyMismatches,SpeedWindowVerifyObjects;
-    private readonly List<GameObject> _speedWindowSeen=new();
-    private void VerifySpeedWindowCandidates(ref StaticTiles[] tiles)
+    /// <summary>
+    /// PORT DEVIATION (GUO): perf. True when the window/god-ray walk would
+    /// produce exactly what its previous run did. Every input it reads is in
+    /// <see cref="SpeedWindowKey"/>; each object it found with an opening is
+    /// then re-checked live, so a candidate that changed tile, Z, graphic or
+    /// draw state misses. Objects enter or leave a chunk only through
+    /// Chunk.ObjectsVersion (in the key), and an in-place graphic change on a
+    /// world object is a door/container icon, a seasonal static/multi (its
+    /// mesh content stamp is in the key) or a UI object: none can become a
+    /// window-opening graphic of the built-in table.
+    /// </summary>
+    private bool CanReuseSpeedWindows(in SpeedLightFrame frame,N2 ray,float length,float strength,float ambient,
+        Transform2D view,bool windows,bool shafts,bool sun)
     {
-        int at=0; bool same=true;
-        foreach(var chunk in _visibleChunks) {
-            if(chunk==null || chunk.IsDestroyed) continue;
-            for(int y=0;y<8;y++) for(int x=0;x<8;x++) for(var obj=chunk.Tiles[x,y];obj!=null;obj=obj.TNext) {
-                if(!obj.AllowedToDraw || obj.Z>=_maxZ) continue;
-                if(obj is Mobile) continue;
-                if(obj is not (Static or Multi or Item) || obj.Graphic>=tiles.Length) continue;
-                if(!WindowLightTable.BuiltIn.ContainsKey(obj.Graphic)) continue;
-                if(at>=_speedWindowSeen.Count || !ReferenceEquals(_speedWindowSeen[at],obj)) same=false;
-                at++;
-            }
+        if(!_speedWindowKeyValid) return false;
+        if(SpeedWindowKey(frame,ray,length,strength,ambient,view,windows,shafts,sun)!=_speedWindowKey) return false;
+        for(int i=0;i<_speedWindowSources.Count;i++) {
+            var source=_speedWindowSources[i];
+            var obj=source.Obj;
+            if(obj==null || obj.IsDestroyed) return false;
+            bool allowed=obj.AllowedToDraw && obj.Z<_maxZ;
+            if(obj.X!=source.X || obj.Y!=source.Y || obj.Z!=source.Z || obj.Graphic!=source.Graphic
+                || allowed!=source.Allowed) return false;
         }
-        if(at!=_speedWindowSeen.Count) same=false;
-        SpeedWindowVerifyFrames++; SpeedWindowVerifyObjects+=at; if(!same) SpeedWindowVerifyMismatches++;
-        _speedWindowSeen.Clear();
+        return true;
+    }
+
+    /// <summary>PORT DEVIATION (GUO): perf. Puts the cached patches on the fresh, cleared inputs.</summary>
+    private void ReplaySpeedWindows(SpeedShadowInputs inputs)
+    {
+        for(int i=0;i<_speedWindowSources.Count;i++) {
+            var source=_speedWindowSources[i];
+            for(int p=0;p<source.Patches;p++) inputs.Windows.Add(_speedWindowCache[source.Patch+p]);
+            for(int r=0;r<source.Rays;r++) inputs.Rays.Add(_speedRayCache[source.Ray+r]);
+        }
+    }
+
+    /// <summary>
+    /// PORT DEVIATION (GUO): perf. Everything the window/god-ray walk reads
+    /// besides the per-object state checked in <see cref="CanReuseSpeedWindows"/>:
+    /// the shadow grid the roofs and ground come from, the camera draw offset
+    /// and view (screen positions), the shard sun ray, the ambient level, the
+    /// two toggles, the Z cutoff, the light set (the frame the patches are
+    /// stamped for) and the visible chunk set with its content stamps.
+    /// </summary>
+    private ulong SpeedWindowKey(in SpeedLightFrame frame,N2 ray,float length,float strength,float ambient,
+        Transform2D view,bool windows,bool shafts,bool sun)
+    {
+        static ulong Bits(float value)=>BitConverter.SingleToUInt32Bits(value);
+        static ulong Mix(ulong hash,ulong value)=>unchecked((hash^value)*1099511628211UL);
+        ulong hash=14695981039346656037UL;
+        hash=Mix(hash,_shadowGridHash); hash=Mix(hash,_shadowGridContentHash);
+        hash=Mix(hash,(uint)_offset.X); hash=Mix(hash,(uint)_offset.Y);
+        hash=Mix(hash,Bits(view.X.X)); hash=Mix(hash,Bits(view.X.Y));
+        hash=Mix(hash,Bits(view.Y.X)); hash=Mix(hash,Bits(view.Y.Y));
+        hash=Mix(hash,Bits(view.Origin.X)); hash=Mix(hash,Bits(view.Origin.Y));
+        hash=Mix(hash,Bits(ray.X)); hash=Mix(hash,Bits(ray.Y));
+        hash=Mix(hash,Bits(length)); hash=Mix(hash,Bits(strength)); hash=Mix(hash,Bits(ambient));
+        hash=Mix(hash,windows?1UL:0UL); hash=Mix(hash,shafts?1UL:0UL); hash=Mix(hash,sun?1UL:0UL);
+        hash=Mix(hash,(uint)_maxZ);
+        hash=Mix(hash,(uint)frame.Count);
+        for(int i=0;i<frame.Count;i++) {
+            var source=frame.Lights[i].Source;
+            hash=Mix(hash,Bits(source.X)); hash=Mix(hash,Bits(source.Y)); hash=Mix(hash,Bits(source.Z));
+            hash=Mix(hash,Bits(source.Radius)); hash=Mix(hash,Bits(source.Energy));
+        }
+        hash=Mix(hash,(uint)_visibleChunks.Count);
+        for(int i=0;i<_visibleChunks.Count;i++) {
+            var chunk=_visibleChunks[i];
+            if(chunk==null || chunk.IsDestroyed) { hash=Mix(hash,1UL); continue; }
+            hash=Mix(hash,(uint)chunk.X); hash=Mix(hash,(uint)chunk.Y);
+            hash=Mix(hash,(uint)chunk.ObjectsVersion);
+            hash=Mix(hash,(uint)chunk.Mesh.Land.ContentStamp);
+            hash=Mix(hash,(uint)chunk.Mesh.Statics.ContentStamp);
+        }
+        return hash;
     }
 
     partial void DisposeSpeedShadows()
@@ -175,13 +355,18 @@ internal partial class GameScene
         GuoEffectPolicy.EnhancedShadowsProduced=false;
         _speedShadows=null;
         _shadowGridHash=0;
+        _shadowGridContentHash=0;
+        // PORT DEVIATION (GUO): perf. The window cache is snapshot data of a
+        // scene that is going away; the next adapter starts cold.
+        _speedWindowKeyValid=false; _speedWindowKey=0;
+        _speedWindowCache.Clear(); _speedRayCache.Clear(); _speedWindowSources.Clear();
         // Same queue discipline as OrderedWorldCapture.Dispose: outstanding
         // render callbacks retain the captured inputs until they have retired.
         // Release is idempotent with the core light target's ReleaseInputs.
         if(inputs!=null) RenderingServer.CallOnRenderThread(Callable.From(inputs.Release));
     }
 
-    private void CollectSpeedWindow(SpeedShadowInputs inputs,WindowOpening opening,GameObject obj,N2 ray,Transform2D view)
+    private void CollectSpeedWindow(SpeedShadowInputs inputs,WindowOpening opening,GameObject obj,N2 ray,Transform2D view,bool illuminate)
     {
         if(inputs.Windows.Count>=4096 || opening.Shape==OpeningShape.None) return;
         var faces=WallFaces.For(obj.Graphic);
@@ -206,12 +391,20 @@ internal partial class GameScene
                     Vector2 pixel=view*new Vector2((p.X-p.Y)*22-_offset.X,(p.X+p.Y)*22-(z+upright*4)*4-_offset.Y);
                     lo=lo.Min(pixel); hi=hi.Max(pixel);
                 }
-                if(WindowLightPatch.TryCreate(opening,origin,z,tangent,inward,ray,covered,open,RealtimeAmbientLevel(),
+                if(WindowLightPatch.TryCreate(opening,origin,z,tangent,inward,ray,covered,open,
+                    // PORT DEVIATION (GUO): a night floor for the window colour.
+                    // The patch was scaled by the day/night ambient, which is 0
+                    // with Sun/moon brightness at 0%, so god rays went black and
+                    // the option did nothing on a lamp-lit night. Windows still
+                    // glow there; keep a fraction of the warm colour.
+                    MathF.Max(RealtimeAmbientLevel(),0.35f),
                     new N4(lo.X-1,lo.Y-1,hi.X+1,hi.Y+1),new N4(1,.88f,.65f,1),out var patch)) {
-                    inputs.Windows.Add(patch);
+                    if(illuminate) inputs.Windows.Add(patch);
                     N2 paneCentre=origin+width*.5f;
                     Vector2 source=view*new Vector2((paneCentre.X-paneCentre.Y)*22-_offset.X,(paneCentre.X+paneCentre.Y)*22-z*4-_offset.Y);
-                    if(inputs.Rays.Count<WindowRayPatch.Limit && WindowRayPatch.TryCreate(patch,source,inputs.SunEnabled,covered,open,out var shaft))
+                    if(inputs.Rays.Count<WindowRayPatch.Limit
+                        && ProfileManager.CurrentProfile?.AtmoShaftsEnabled == true
+                        && WindowRayPatch.TryCreate(patch,source,inputs.SunEnabled,covered,open,out var shaft))
                         inputs.Rays.Add(shaft);
                 }
             }

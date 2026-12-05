@@ -13,7 +13,6 @@ using GUO.Game;
 using GUO.Game.Scenes;
 using GUO.Network;
 using GUO.Renderer.DepthWorld;
-using GUO.Renderer.Water;
 
 namespace GUO.Renderer.SpeedMode.Weather;
 
@@ -180,7 +179,7 @@ public partial class NativeRoofWeatherProbe : Node
             _profile.UseCircleOfTransparency=false;_profile.NoColorObjectsOutOfRange=false;_profile.EnableDeathScreen=false;
             _profile.LightingSpeedMode=true;_profile.SpeedModeSunShadows=false;_profile.SpeedModeLampShadows=0;
             _profile.SpeedModeWindowLight=false;_profile.SpeedModeWeather=true;_profile.SpeedModeFog=false;
-            _profile.SpeedModeMorningHaze=0;_profile.SpeedModeReflections=false;_profile.WaterStyle="classic";_profile.WindStrength=0;
+            _profile.SpeedModeMorningHaze=0;_profile.SpeedModeReflections=false;_profile.WindStrength=0;
             _profile.DrawRoofs=false;_profile.ShadowsEnabled=false;_profile.ShadowsStatics=false;
             world.CreatePlayer(1);world.MapIndex=0;world.Player.Graphic=0x190;world.Player.SetInWorldTile((ushort)_px,(ushort)_py,20);
             _scene=new GameScene(world);_game.SetScene(_scene);_game.SetWindowSize(1280,720);_scene.Camera.Zoom=1;

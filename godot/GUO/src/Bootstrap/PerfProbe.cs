@@ -426,7 +426,7 @@ internal static partial class PerfProbe
             else if (scene.Walks && _walkOrigin != "field")
                 scene = scene with { Go = Scenes.Single(s => s.Name == "britain-" + _walkOrigin).Go,
                     What = $"running from Britain {_walkOrigin}, turning where blocked" };
-            if (scene.Go != null) await InputProbe.Say(host, scene.Go);
+            if (scene.Go != null) await InputProbe.SayChat(host, scene.Go);
             // Chunks newly in view load and build their meshes first; that is a
             // one-off, not what a player standing still pays every frame.
             await InputProbe.Wait(host, Settle);
@@ -457,7 +457,7 @@ internal static partial class PerfProbe
                 _parity = false;
                 if (scene.Walks)
                 {
-                    await InputProbe.Say(host, scene.Go);
+                    await InputProbe.SayChat(host, scene.Go);
                 }
 
                 await InputProbe.Wait(host, Settle);
@@ -678,6 +678,8 @@ internal static partial class PerfProbe
         long rdRecordChecksBefore = GUO.Renderer.DepthWorld.OrderedWorldRecords.DirtyChecks;
         long rdGrowthBefore = GUO.Renderer.DepthWorld.OrderedWorldDevice.BufferGrowths;
         long rdEvictionsBefore = GUO.Renderer.DepthWorld.OrderedWorldDevice.CacheEvictions;
+        long rdTextureSetHitsBefore = GUO.Renderer.DepthWorld.OrderedWorldDevice.TextureSetHits;
+        long rdTextureSetMissesBefore = GUO.Renderer.DepthWorld.OrderedWorldDevice.TextureSetMisses;
         int landOntoBefore = GUO.Renderer.Arts.Art.LandOntoLandLayer, staticOntoBefore = GUO.Renderer.Arts.Art.StaticOntoLandLayer;
         long allocatedBefore = System.GC.GetTotalAllocatedBytes();
         System.TimeSpan pausedBefore = System.GC.GetTotalPauseDuration();
@@ -919,6 +921,8 @@ internal static partial class PerfProbe
             ["rd_peak_cached_quads"] = GUO.Renderer.DepthWorld.OrderedWorldDevice.PeakCachedQuads,
             ["rd_buffer_growths"] = GUO.Renderer.DepthWorld.OrderedWorldDevice.BufferGrowths - rdGrowthBefore,
             ["rd_cache_evictions"] = GUO.Renderer.DepthWorld.OrderedWorldDevice.CacheEvictions - rdEvictionsBefore,
+            ["rd_texture_set_hits_per_frame"] = System.Math.Round((double)(GUO.Renderer.DepthWorld.OrderedWorldDevice.TextureSetHits - rdTextureSetHitsBefore) / n, 1),
+            ["rd_texture_set_misses_per_frame"] = System.Math.Round((double)(GUO.Renderer.DepthWorld.OrderedWorldDevice.TextureSetMisses - rdTextureSetMissesBefore) / n, 1),
             ["cmd_rects"] = System.Math.Round(kRect / n, 1),
             ["cmd_affine_rects"] = System.Math.Round(kAffine / n, 1),
             ["cmd_meshes"] = System.Math.Round(kMesh / n, 1),

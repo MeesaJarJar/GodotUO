@@ -36,10 +36,8 @@ namespace GUO.Game.Managers
                     GameActions.SingleClick(_world, Serial);
                 }
 
-                if (_world.ClientFeatures.PopupEnabled)
-                {
-                    GameActions.OpenPopupMenu(Serial);
-                }
+                // PORT DEVIATION (GUO): the popup is now requested immediately
+                // from the input handler, so the delayed second request is gone.
             }
 
             Clear();

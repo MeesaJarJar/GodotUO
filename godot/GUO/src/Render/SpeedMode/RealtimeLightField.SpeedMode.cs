@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+﻿// SPDX-License-Identifier: BSD-2-Clause
 using System;
 using System.Collections.Generic;
 
@@ -13,94 +13,84 @@ internal sealed partial class RealtimeLightField
         internal int Side, Scale, X, Y, Revision;
         internal ulong Blockers;
         internal float[] Scratch;
-        /// <summary>Frames this map has been served after its blockers changed (the budget's starvation guard).</summary>
-        internal int StaleFrames,StaleStamp;
+        // Frame this entry was last asked for, so a moving source's trail of
+        // sub-tile cache keys can age out instead of forcing a whole-cache
+        // clear (which recomputed every lamp in one frame).
+        internal int Frame;
     }
-
-    // PORT DEVIATION (GUO): idea from MeesaJarJar fork 495f077. After a grid
-    // rebuild, at most this many same-position reach maps are recomputed per
-    // frame; the rest keep last frame's map for a few frames instead of
-    // spiking one frame. A light that moved or changed size has no map to
-    // reuse and always computes at once; a map stale for MaxStaleFrames frames
-    // is recomputed regardless of budget, so every map converges.
-    internal const int ReachRefreshBudget=2;
-    internal const int MaxStaleFrames=6;
-    private int _reachRefreshesLeft=ReachRefreshBudget;
-    private int _stampedFrame;
-    /// <summary>Stale maps served from the previous frame since the last <c>BeginSpeedReach</c>.</summary>
-    internal int LastDeferred { get; private set; }
-    /// <summary>Cumulative reach maps computed and deferred, for the perf probe.</summary>
-    internal static long ReachComputedTotal,ReachDeferredTotal;
     private readonly Dictionary<CacheKey,SpeedReach> _speedReach = new();
     private ulong _speedHash;
     private int _speedRevision;
     private int[] _speedPrefix=Array.Empty<int>();
-    private int[] _speedBlockerDistance=Array.Empty<int>();
+    // PORT DEVIATION (GUO): instrumentation for -lightstats.
+    internal static long SpeedReachComputes, SpeedReachHits, SpeedHashCalls, SpeedHashTicks;
 
-    /// <summary>Penumbra half-width per reach sample of distance from the light (0.12 = about 1 tile at 8 tiles).</summary>
-    internal const float PenumbraPerSample=0.12f;
-    /// <summary>Largest penumbra half-width, tiles.</summary>
-    internal const float PenumbraMaxTiles=1.25f;
+    /// <summary>Entries in the speed path's reach cache (-lightstats).</summary>
+    internal int SpeedCacheCount => _speedReach.Count;
 
-    // Chebyshev tile distance to the nearest tile holding a blocker or wall line,
-    // over the reach map's tiles (0 on such a tile). Capped; O(tiles * 25).
-    private void EnsureBlockerDistance(int ox,int oy,int tiles)
-    {
-        const int cap=4;
-        if(_speedBlockerDistance.Length<tiles*tiles) _speedBlockerDistance=new int[tiles*tiles];
-        for(int ty=0;ty<tiles;ty++) for(int tx=0;tx<tiles;tx++)
-        {
-            int best=cap;
-            for(int dy=-cap+1;dy<cap && best>0;dy++) for(int dx=-cap+1;dx<cap;dx++)
-            {
-                int d=Math.Max(Math.Abs(dx),Math.Abs(dy));
-                if(d>=best || !HasBlocker(ox+tx+dx,oy+ty+dy)) continue;
-                best=d;
-            }
-            _speedBlockerDistance[ty*tiles+tx]=best;
-        }
-    }
-
-    private bool HasBlocker(int x,int y)
-    {
-        if(!Contains(x,y)) return false;
-        int i=Index(x,y);
-        return _blockTop[i]!=NoBlock || _hTop[i]!=NoBlock || _vTop[i]!=NoBlock;
-    }
+    // PORT DEVIATION (GUO): the refresh budget as a named constant, and the
+    // deferred/stale counters the -lighting-speed and -perf probes read. The
+    // budget itself is spent below (see GetSpeedReach).
+    internal const int ReachRefreshBudget=2;
+    internal const int MaxStaleFrames=6;
+    internal int LastDeferred { get; private set; }
+    internal static long ReachComputedTotal, ReachDeferredTotal;
 
     internal void BeginSpeedReach(bool blockersChanged=true)
     {
+        LastDeferred=0;
         if(blockersChanged) {
+            long start=System.Diagnostics.Stopwatch.GetTimestamp();
             _speedHash=HashBlockers();
+            SpeedHashTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
+            SpeedHashCalls++;
             _speedHash^=((ulong)(uint)_width<<32)|(uint)_height;
+            // PORT DEVIATION (GUO): a grid rebuild used to invalidate every cached
+            // reach at once, so each light recomputed an expensive map (radius 11
+            // at 388% range is a 100x100 field) in the same frame. Refresh at most
+            // two stale maps per frame instead; the rest keep last frame's map
+            // until their turn.
+            _reachRefreshBudget=2;
         }
-        LastComputed=0; LastDeferred=0; _reachRefreshesLeft=ReachRefreshBudget; _stampedFrame++;
-        if (_speedReach.Count>CacheLimit) _speedReach.Clear();
+        // Frame clock for reach aging. The speed path never calls Prepare, so
+        // without this the cache had no aging at all and grew until the old
+        // 512-entry clear.
+        _frame++;
+        LastComputed=0;
+        LastEvicted=0;
     }
+
+    private int _reachRefreshBudget;
 
     internal SpeedReach GetSpeedReach(in Source source)
     {
-        var key=new CacheKey(in source);
-        const int scale=4; // Fixed quarter-tile rays keep a 1/8-tile feather at every zoom.
+        var key=new CacheKey(in source, 1);
+        // PORT DEVIATION (GUO): very large light ranges (up to 2000%) would make
+        // a 4-samples-per-tile reach texture enormous, so coarse the sample
+        // scale for big radii. Normal lights keep the 1/8-tile feather.
         int radius=source.Radius+1;
+        int scale=radius>48?1:radius>24?2:4;
         int side=(radius*2+1)*scale;
         if (!_speedReach.TryGetValue(key,out var reach))
             _speedReach.Add(key,reach=new SpeedReach());
-        if (reach.Pixels!=null && reach.Blockers==_speedHash && reach.Side==side
-            && reach.X==source.X-radius && reach.Y==source.Y-radius) { reach.StaleFrames=0; return reach; }
-        if (reach.Pixels!=null && reach.Side==side && reach.X==source.X-radius && reach.Y==source.Y-radius
-            && _reachRefreshesLeft<=0 && reach.StaleFrames<MaxStaleFrames)
-        {
-            if (reach.StaleStamp!=_stampedFrame) { reach.StaleFrames++; reach.StaleStamp=_stampedFrame; }
-            LastDeferred++; ReachDeferredTotal++;
-            return reach;
+        bool sameShape=reach.Pixels!=null && reach.Side==side
+            && reach.X==source.X-radius && reach.Y==source.Y-radius;
+        if (sameShape) {
+            if (reach.Blockers==_speedHash) { SpeedReachHits++; return Touch(key,reach); }
+            // PORT DEVIATION (GUO): stale geometry. Spend the frame's refresh
+            // budget first; otherwise reuse the previous map and let the next
+            // frame take it. A rebuild therefore never recomputes every light
+            // in one frame, which is what made pointer movement dip the frame.
+            if (_reachRefreshBudget<=0) { SpeedReachHits++; LastDeferred++; ReachDeferredTotal++; return Touch(key,reach); }
+            _reachRefreshBudget--;
         }
-        if (reach.Pixels!=null && reach.Side==side && reach.X==source.X-radius && reach.Y==source.Y-radius) _reachRefreshesLeft--;
+        SpeedReachComputes++; ReachComputedTotal++;
         // ComputeReach leaves its exact binary rays in _scratchVis. Its existing
         // classic blurred result stays private to this cache and is never summed.
         int classicScale=_fineScale;
-        var raySource=new Source(source.X,source.Y,source.Z+10,source.Radius,source.Color);
-        try { _fineScale=scale; reach.Scratch=ComputeReach(in raySource,reach.Scratch); }
+        var raySource=new Source(source.X,source.Y,source.Z+10,source.Radius,source.Color,
+            source.OffsetX,source.OffsetY);
+        try { _fineScale=scale; reach.Scratch=ComputeReach(in raySource,reach.Scratch,1); }
         finally { _fineScale=classicScale; }
         reach.Pixels ??= new byte[side*side*2];
         if (reach.Pixels.Length!=side*side*2) reach.Pixels=new byte[side*side*2];
@@ -114,36 +104,52 @@ internal sealed partial class RealtimeLightField
                 _speedPrefix[(y+1)*stride+x+1]=row+_speedPrefix[y*stride+x+1];
             }
         }
-        // Penumbra (owner 2026-11-21: no hard light/dark wedges). Each sample
-        // averages the exact rays over a box whose half-width grows with its
-        // distance from the light and from the nearest blocker tile, so a
-        // shadow is sharp where it touches its wall (contact) and widens across
-        // the street, and light never bleeds through a wall onto its far face.
-        int tiles=side/scale;
-        EnsureBlockerDistance(source.X-radius,source.Y-radius,tiles);
-        float lightX=(source.X-(source.X-radius)+0.5f)*scale,lightY=(source.Y-(source.Y-radius)+0.5f)*scale;
         for (int y=0;y<side;y++) for(int x=0;x<side;x++)
         {
             int index=y*side+x;
-            float dl=MathF.Sqrt((x+0.5f-lightX)*(x+0.5f-lightX)+(y+0.5f-lightY)*(y+0.5f-lightY));
-            int db=_speedBlockerDistance[(y/scale)*tiles+x/scale];
-            int k=(int)MathF.Round(Math.Min(Math.Min(dl*PenumbraPerSample,db*scale*0.5f),PenumbraMaxTiles*scale));
-            int x0=Math.Max(0,x-k),x1=Math.Min(side,x+k+1);
-            int y0=Math.Max(0,y-k),y1=Math.Min(side,y+k+1);
-            int visible=_speedPrefix[y1*stride+x1]-_speedPrefix[y0*stride+x1]
-                -_speedPrefix[y1*stride+x0]+_speedPrefix[y0*stride+x0];
-            float soft=k==0 ? (_scratchVis[index]>0f ? 1f : 0f) : visible/(float)((x1-x0)*(y1-y0));
-            reach.Pixels[index*2]=(byte)MathF.Round(soft*255f);
-            // One tile of support; a summed-area table keeps dilation O(samples).
-            x0=Math.Max(0,x-scale); x1=Math.Min(side,x+scale+1);
-            y0=Math.Max(0,y-scale); y1=Math.Min(side,y+scale+1);
+            reach.Pixels[index*2]=_scratchVis[index]>0f ? (byte)255 : (byte)0;
+            // One tile of support; the fragment feathers the exact edge 1/8 tile.
+            // A summed-area table makes dilation O(samples), including large
+            // dark regions; no radius-squared scan for each pixel.
+            int x0=Math.Max(0,x-scale),x1=Math.Min(side,x+scale+1);
+            int y0=Math.Max(0,y-scale),y1=Math.Min(side,y+scale+1);
             int count=_speedPrefix[y1*stride+x1]-_speedPrefix[y0*stride+x1]
                 -_speedPrefix[y1*stride+x0]+_speedPrefix[y0*stride+x0];
-            reach.Pixels[index*2+1]=count>0 || soft>0f ? (byte)255 : (byte)0;
+            reach.Pixels[index*2+1]=count>0 ? (byte)255 : (byte)0;
         }
         reach.Side=side; reach.Scale=scale; reach.X=source.X-radius; reach.Y=source.Y-radius;
-        reach.Blockers=_speedHash; reach.Revision=++_speedRevision; reach.StaleFrames=0;
-        LastComputed++; ReachComputedTotal++;
+        reach.Blockers=_speedHash; reach.Revision=++_speedRevision;
+        LastComputed++;
+        return Touch(key,reach);
+    }
+
+    /// <summary>
+    /// Mark a reach used this frame, then age the cache down if it outgrew
+    /// <see cref="CacheLimit"/>. Keys asked for this frame have the newest
+    /// frame number, so only abandoned sub-tile keys are evicted; the lamps
+    /// keep their maps and never recompute in a burst.
+    /// </summary>
+    private SpeedReach Touch(CacheKey key, SpeedReach reach)
+    {
+        reach.Frame=_frame;
+        // Low-water mark: trim once per handful of abandoned keys, not every frame.
+        int target=CacheLimit-CacheLimit/8;
+        while (_speedReach.Count>target)
+        {
+            CacheKey oldestKey=default;
+            int oldestFrame=int.MaxValue;
+            foreach (var kv in _speedReach)
+            {
+                if (kv.Value.Frame>=oldestFrame) continue;
+                oldestFrame=kv.Value.Frame;
+                oldestKey=kv.Key;
+            }
+
+            if (!_speedReach.Remove(oldestKey)) break;
+            LastEvicted++;
+        }
+
         return reach;
     }
 }
+

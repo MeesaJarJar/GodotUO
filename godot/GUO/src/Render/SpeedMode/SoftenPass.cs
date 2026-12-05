@@ -22,6 +22,7 @@ internal sealed partial class OrderedWorldDevice
         using var view=new RDTextureView();
         _softenA=_rd.TextureCreate(format,view); _softenB=_rd.TextureCreate(format,view);
         Require(_softenA,"soften A"); Require(_softenB,"soften B");
+        GUO.Renderer.Lights.LightFrameTrace.Note("speed soften target",$"create {Size.X}x{Size.Y}");
         _softenFramebufferA=_rd.FramebufferCreate(new Godot.Collections.Array<Rid> { _softenA });
         _softenFramebufferB=_rd.FramebufferCreate(new Godot.Collections.Array<Rid> { _softenB });
         Require(_softenFramebufferA,"soften framebuffer A"); Require(_softenFramebufferB,"soften framebuffer B");
@@ -71,6 +72,8 @@ internal sealed partial class OrderedWorldDevice
         // for diagnostics while only the published texture uses the transfer.
         Rid presented=PresentLightRT(_speedOutput);
         SpeedLightTexture.TextureRdRid=presented;
+        GUO.Renderer.Lights.LightFrameTrace.Note("speed presented",
+            $"rid=0x{presented.Id:X} soften={steps}");
         SpeedModeBindings.PublishShelter(this,frame.PhysicalShelter);
         SpeedModeBindings.PublishLight(this,SpeedLightTexture,new Vector4(0,0,Size.X,Size.Y),frame.Ambient);
     }

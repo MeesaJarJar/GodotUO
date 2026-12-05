@@ -5,7 +5,6 @@ using System.Text.Json;
 using Godot;
 using GUO.Configuration;
 using GUO.Game;
-using GUO.Renderer.Water;
 
 namespace GUO.Renderer.SpeedMode.Weather;
 
@@ -74,7 +73,7 @@ public partial class SpeedModeWeatherProbe : Node
             }
 
             var profile = JsonSerializer.Deserialize("{}", ProfileJsonContext.DefaultToUse.Profile);
-            Require(profile.WaterStyle == "classic" && profile.WindStrength == 0, "old profiles retain defaults");
+            Require(profile.WindStrength == 0, "old profiles retain defaults");
             Require(!profile.LightingSpeedMode && profile.SpeedModeWeather && profile.SpeedModeReflections,
                 "old profiles keep main mode off and weather/reflection sub-options on");
             profile.WindStrength = float.NaN;
@@ -107,12 +106,6 @@ public partial class SpeedModeWeatherProbe : Node
             Require(SpeedModePuddleSurfaces.IsCandidate(false, 0x0515, ""), "static cobble id");
             Require(SpeedModePuddleSurfaces.IsCandidate(false, 0, " Stone Pavers "), "normalized paving name");
             Require(!SpeedModePuddleSurfaces.IsCandidate(true, 0, "grass"), "grass is not a puddle candidate");
-            var uniforms = new Dictionary<string, Variant>();
-            new LightingWaterStyle().Bind((name, value) => uniforms[name] = value);
-            Require(uniforms["water_environment"].AsBool(), "lighting style opts in");
-            Require(uniforms["water_model"].AsInt32() == 4, "lighting model");
-            new UoRealtimeWaterStyle().Bind((name, value) => uniforms[name] = value);
-            Require(!uniforms["water_environment"].AsBool(), "old style disables environment");
             using var field = new Image();
             field.SetData(2, 2, false, Image.Format.Rgbah, new byte[2 * 2 * 8]);
             Require(field.GetFormat() == Image.Format.Rgbah, "RGBA16F fixture supported");
@@ -125,13 +118,6 @@ public partial class SpeedModeWeatherProbe : Node
             Near(relative.G + surfaceOrigin.Y, 4000.5f, "origin restores distant world Y");
             Near(relative.B, 7, "origin does not change Z");
             Near(relative.A, 17, "origin does not change class/flags");
-            var rain = new RainRippleEmitter();
-            var ripples = new WaterRipples();
-            ripples.CentreOnForProbe(0, 0);
-            rain.Update(ripples, 0.25f, 1, true, 8, 0, 0, (_, _) => false);
-            Require(rain.LastAttempts == 8 && rain.LastStamps == 0, "covered water rejects every impact");
-            rain.Update(ripples, 0.25f, 1, true, 8, 0, 0, (_, _) => true);
-            Require(rain.LastStamps == 8, "exposed water receives bounded impacts");
             using var sheet = SpeedModeRainPass.CreateSheet();
             using var sheetImage = sheet.GetImage();
             Require(sheetImage.GetWidth() == 96 && sheetImage.GetHeight() == 32, "one procedural drop sheet");
@@ -154,7 +140,7 @@ public partial class SpeedModeWeatherProbe : Node
             fallback.Free();
             CheckTargets(identitySurface, new Vector2I(2, 2));
             CheckRuntimeCallbacks(identitySurface);
-            GD.Print("[speed-weather] PASS: intensity, wetting/draining, phases, frame cadence, wind, persistence, storm-brewing/rain fog mapping, zero snow/storm-approach mist, fog preferences/density/fallback, style isolation, half-float fixture, bounded rain stamps, sheet/fallback, world/tick ownership and Current-ticket binding/options/fallback; rendered shader proof separate");
+            GD.Print("[speed-weather] PASS: intensity, wetting/draining, phases, frame cadence, wind, persistence, storm-brewing/rain fog mapping, zero snow/storm-approach mist, fog preferences/density/fallback, half-float fixture, sheet/fallback, world/tick ownership and Current-ticket binding/options/fallback; rendered shader proof separate");
             GetTree().Quit();
         }
         catch (Exception e)

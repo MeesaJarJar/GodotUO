@@ -54,7 +54,7 @@ public sealed partial class UltimaBatcher2D
         // measured here would freeze its currently empty dimensions at 0x0.
         // Resolve the whole texture at draw time, as the ordered presenter does.
         EnsureStarted();
-        if(_orderedWorld?.Deferring!=true) { SelectSpriteSampler(light); EnsureSpriteMaterial(light); }
+        if(_orderedWorld?.Deferring!=true) { SelectSpriteSampler(light); EnsureSpriteMaterial(light, arrayOk: false); }
         FlushRun();
         _canvasCommands?.Bypass();
         var texture=light.GetRid();

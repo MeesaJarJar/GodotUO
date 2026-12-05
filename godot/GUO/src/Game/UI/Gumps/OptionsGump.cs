@@ -85,6 +85,8 @@ namespace GUO.Game.UI.Gumps
         // sounds
         private Checkbox _enableSounds, _enableMusic, _footStepsSound, _combatMusic, _musicInBackground, _loginMusic;
         private Checkbox _contentAudio; // PORT DEVIATION (GUO): L1 optional pack playback.
+        private HSliderBar _voiceVolume; // PORT DEVIATION (GUO): voice playback volume.
+        private Checkbox _paperdoll3D; // PORT DEVIATION (GUO): MoGe-splat paperdoll.
 
         // fonts
         private FontSelector _fontSelectorChat;
@@ -125,7 +127,8 @@ namespace GUO.Game.UI.Gumps
                          _chatAfterEnter,
                          _chatAdditionalButtonsCheckbox,
                          _chatShiftEnterCheckbox,
-                         _enableCaveBorder;
+                         _enableCaveBorder,
+                         _seasonLock;
         // PORT DEVIATION (GUO): only built when a second display exists.
         private Checkbox _dualScreen, _dualShelvePaperdoll, _dualShelveBackpack, _dualShelveStatus, _dualShelveJournal, _dualShelveOthers;
         private HSliderBar _dualScale;
@@ -144,6 +147,7 @@ namespace GUO.Game.UI.Gumps
         private static readonly int[] DualScaleFinePercents = { 0, 100, 125, 150 };
         private Checkbox _holdShiftForContext, _holdShiftToSplitStack, _reduceFPSWhenInactive, _sallosEasyGrab, _partyInviteGump, _objectsFading, _textFading, _holdAltToMoveGumps;
         private Combobox _hpComboBox, _healtbarType, _fieldsType, _hpComboBoxShowWhen;
+        private Combobox _seasonLockSeason; // PORT DEVIATION (GUO): season lock picker
 
         // infobar
         private List<InfoBarBuilderControl> _infoBarBuilderControls;
@@ -194,8 +198,9 @@ namespace GUO.Game.UI.Gumps
         private NiceButton _setAsNewDefault;
 
         // video
-        private Checkbox _use_old_status_gump, _statusGumpBarMutuallyExclusive, _windowBorderless, _enableDeathScreen, _enableBlackWhiteEffect, _altLights, _enableLight, _enableShadows, _enableShadowsStatics, _auraMouse, _runMouseInSeparateThread, _useColoredLights, _darkNights, _partyAura, _hideChatGradient, _animatedWaterEffect;
+        private Checkbox _use_old_status_gump, _statusGumpBarMutuallyExclusive, _windowBorderless, _enableDeathScreen, _enableBlackWhiteEffect, _altLights, _enableLight, _enableShadows, _enableShadowsStatics, _auraMouse, _runMouseInSeparateThread, _useColoredLights, _darkNights, _partyAura, _hideChatGradient;
         private Checkbox _enhancedHD; // PORT DEVIATION (GUO): Enhanced HD repaint detail
+        private Checkbox _superRes; // PORT DEVIATION (GUO): SuperRes 4x runtime upscale
         // PORT DEVIATION (GUO): the one-line effective-state labels of the GUO page's detail buttons.
         private readonly Dictionary<GuoSection, Label> _guoSummaries = new Dictionary<GuoSection, Label>();
         private Combobox _lightLevelType;
@@ -598,6 +603,18 @@ namespace GUO.Game.UI.Gumps
                 )
             );
 
+            sectionArt.Add
+            (
+                _superRes = AddCheckBox
+                (
+                    null,
+                    "SuperRes 4x (ESRGAN runtime upscale)",
+                    _currentProfile.JarJarSuperRes,
+                    startX,
+                    startY
+                )
+            );
+
             sectionArt.Add(AddLabel(null, "HD filtering", startX, startY));
             sectionArt.AddRight(_hdFilter = AddCombobox(null,
                 new[] { "Auto", "Point", "Point mipmaps", "Smooth" },
@@ -979,6 +996,14 @@ namespace GUO.Game.UI.Gumps
             SettingsSection sectionContent = NextSection("Content");
             sectionContent.Add(_contentAudio = AddCheckBox(null, "Regional audio and recorded NPC voices",
                 _currentProfile.ContentAudioEnabled, startX, startY));
+            // PORT DEVIATION (GUO): voice playback volume, independent of the
+            // distance curve the speaker is heard through.
+            sectionContent.Add(AddLabel(null, "Voice volume (%)", startX, startY));
+            sectionContent.Add(_voiceVolume = AddHSlider(null, 0, 100, _currentProfile.VoiceVolume,
+                startX, startY, 200));
+            // PORT DEVIATION (GUO): MoGe-splat paperdoll, on by default.
+            sectionContent.Add(_paperdoll3D = AddCheckBox(null, "3D paperdoll (MoGe splat)",
+                _currentProfile.Paperdoll3D, startX, startY));
 
             Add(rightArea, PAGE);
         }
@@ -1982,6 +2007,39 @@ namespace GUO.Game.UI.Gumps
                 )
             );
 
+            // PORT DEVIATION (GUO): season lock — hold a chosen season
+            // instead of following the shard's season packet.
+            int seasonMode = _currentProfile.SeasonLockSeason;
+            if (seasonMode < 0 || seasonMode > 4)
+            {
+                seasonMode = 1;
+            }
+
+            section5.Add
+            (
+                _seasonLock = AddCheckBox
+                (
+                    null,
+                    "Season lock",
+                    _currentProfile.SeasonLockEnabled,
+                    startX,
+                    startY
+                )
+            );
+
+            section5.AddRight
+            (
+                _seasonLockSeason = AddCombobox
+                (
+                    null,
+                    new[] { "Spring", "Summer", "Fall", "Winter", "Desolation" },
+                    seasonMode,
+                    startX,
+                    startY,
+                    150
+                )
+            );
+
             section5.Add(AddLabel(null, ResGumps.HPFields, startX, startY));
             mode = _currentProfile.FieldsType;
 
@@ -2488,18 +2546,6 @@ namespace GUO.Game.UI.Gumps
                     null,
                     ResGumps.AuraOnMouseTarget,
                     _currentProfile.AuraOnMouse,
-                    startX,
-                    startY
-                )
-            );
-
-            section4.Add
-            (
-                _animatedWaterEffect = AddCheckBox
-                (
-                    null,
-                    ResGumps.AnimatedWaterEffect,
-                    _currentProfile.AnimatedWaterEffect,
                     startX,
                     startY
                 )
@@ -4207,6 +4253,8 @@ namespace GUO.Game.UI.Gumps
                     _enableCaveBorder.IsChecked = false;
                     _treeToStumps.IsChecked = false;
                     _hideVegetation.IsChecked = false;
+                    _seasonLock.IsChecked = false;
+                    _seasonLockSeason.SelectedIndex = 1;
                     _noColorOutOfRangeObjects.IsChecked = false;
                     _circleOfTranspRadius.Value = Constants.MIN_CIRCLE_OF_TRANSPARENCY_RADIUS;
                     _cotType.SelectedIndex = 0;
@@ -4297,7 +4345,6 @@ namespace GUO.Game.UI.Gumps
                     _runMouseInSeparateThread.IsChecked = true;
                     _auraMouse.IsChecked = true;
                     _partyAura.IsChecked = true;
-                    _animatedWaterEffect.IsChecked = false;
                     _partyAuraColorPickerBox.Hue = 0x0044;
 
                     break;
@@ -4305,6 +4352,7 @@ namespace GUO.Game.UI.Gumps
                 case 13: // PORT DEVIATION (GUO): the GUO page; the only page that resets these controls
                     var guoDefaults = new Profile();
                     _enhancedHD.IsChecked = guoDefaults.EnhancedHD;
+                    _superRes.IsChecked = guoDefaults.JarJarSuperRes;
                     _hdFilter.SelectedIndex = (int)guoDefaults.HdFilter;
                     _showHandles.IsChecked = guoDefaults.ShowWindowHandles;
 
@@ -4680,6 +4728,21 @@ namespace GUO.Game.UI.Gumps
 
             _currentProfile.FieldsType = _fieldsType.SelectedIndex;
             _currentProfile.HideVegetation = _hideVegetation.IsChecked;
+
+            // PORT DEVIATION (GUO): season lock — persist and apply at once
+            // so the world repaints without waiting for the next server packet.
+            int lockedSeason = _seasonLockSeason != null ? _seasonLockSeason.SelectedIndex : 1;
+            if (lockedSeason < 0 || lockedSeason > 4)
+            {
+                lockedSeason = 1;
+            }
+
+            _currentProfile.SeasonLockEnabled = _seasonLock.IsChecked;
+            _currentProfile.SeasonLockSeason = lockedSeason;
+            if (_currentProfile.SeasonLockEnabled && World != null && World.Player != null)
+            {
+                World.ChangeSeason((Managers.Season)lockedSeason, World.OldMusicIndex);
+            }
             _currentProfile.NoColorObjectsOutOfRange = _noColorOutOfRangeObjects.IsChecked;
             _currentProfile.UseCircleOfTransparency = _useCircleOfTransparency.IsChecked;
             _currentProfile.CircleOfTransparencyRadius = _circleOfTranspRadius.Value;
@@ -4732,6 +4795,14 @@ namespace GUO.Game.UI.Gumps
             _currentProfile.EnableCombatMusic = _combatMusic.IsChecked;
             _currentProfile.ReproduceSoundsInBackground = _musicInBackground.IsChecked;
             _currentProfile.ContentAudioEnabled = _contentAudio.IsChecked;
+            if (_voiceVolume != null)
+            {
+                _currentProfile.VoiceVolume = _voiceVolume.Value;
+            }
+            if (_paperdoll3D != null)
+            {
+                _currentProfile.Paperdoll3D = _paperdoll3D.IsChecked;
+            }
             _currentProfile.SoundVolume = _soundsVolume.Value;
             _currentProfile.MusicVolume = _musicVolume.Value;
             Settings.GlobalSettings.LoginMusicVolume = _loginMusicVolume.Value;
@@ -4972,7 +5043,6 @@ namespace GUO.Game.UI.Gumps
             Client.Game.IsMouseVisible = Settings.GlobalSettings.RunMouseInASeparateThread = _runMouseInSeparateThread.IsChecked;
 
             _currentProfile.AuraOnMouse = _auraMouse.IsChecked;
-            _currentProfile.AnimatedWaterEffect = _animatedWaterEffect.IsChecked;
 
             // PORT DEVIATION (GUO): Enhanced HD toggle flip clears the HD
             // cache and re-bakes the world (dirty chunks via Reapply).
@@ -4980,6 +5050,16 @@ namespace GUO.Game.UI.Gumps
             {
                 _currentProfile.EnhancedHD = _enhancedHD.IsChecked;
                 Client.Game.UO.Arts.RefreshAllHD();
+                ThemeManager.Reapply(World);
+            }
+
+            // PORT DEVIATION (GUO): SuperRes 4x toggle flip clears the SR
+            // cache and re-bakes the world (dirty chunks via Reapply).
+            if (_currentProfile.JarJarSuperRes != _superRes.IsChecked)
+            {
+                _currentProfile.JarJarSuperRes = _superRes.IsChecked;
+                Client.Game.UO.Arts.RefreshAllSR();
+                try { Client.Game.UO.Texmaps.RefreshAllSR(); } catch { }
                 ThemeManager.Reapply(World);
             }
 

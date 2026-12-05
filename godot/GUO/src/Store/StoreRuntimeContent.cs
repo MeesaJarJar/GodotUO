@@ -113,7 +113,7 @@ internal sealed class StoreRuntimeContent : IDisposable
                 byte[] data = pack.ReadPayload(component.Entry);
                 payloadTotal += data.Length;
                 StorePack.Require(payloadTotal <= 256 * 1024 * 1024, "Content payload memory budget exceeded");
-                // A water style takes no numeric slot: Profile.WaterStyle names it by identity.
+                // A water style takes no numeric slot: a renderer names it by identity.
                 if (component.Type == "water") { result._water.Add((pack.Id + ":" + component.Id, StoreWater.Parse(data))); continue; }
                 if (component.Type == "region") { result.Audio.AddRegion(pack.Id + ":" + component.Id, component, data); continue; }
                 if (component.Type == "hd-art")

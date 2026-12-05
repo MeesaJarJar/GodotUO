@@ -8,7 +8,9 @@ using GUO.Input;
 using GUO.Renderer;
 using GUO.Utility;
 using GUO.Compat;
+using Godot;
 using System.Collections.Generic;
+using Control = GUO.Game.UI.Controls.Control;
 
 namespace GUO.Game.Managers
 {
@@ -377,7 +379,47 @@ namespace GUO.Game.Managers
             }
 
             Profiler.EnterContext(Profiler.ProfilerContext.RENDER_FRAME_UI);
-            _renderLists.DrawRenderLists(batcher, sbyte.MaxValue);
+
+            // PORT DEVIATION (GUO): gump relief lit by the pointer light. The UI
+            // pass draws with its own material (uo_hue), so these uniforms stay
+            // set for the frame's rasterisation; pushing them onto the shared
+            // world material and resetting ui_gump_pass after the draw made the
+            // relief invisible, because the material value at rasterisation time
+            // was the reset one.
+            Profile uiProfile = ProfileManager.CurrentProfile;
+            bool cursorLight = uiProfile?.CursorLight == true;
+            float relief = System.Math.Clamp(uiProfile?.GumpRelief ?? 60, 0, 100) * 0.01f;
+            float strength = cursorLight && relief > 0.001f ? 0.55f : 0f;
+            Point pointer = Mouse.Position;
+            // PORT DEVIATION (GUO): Mouse.Position can stay (0,0) in a window
+            // launched without focus (the scripted default), which pinned the
+            // gump-relief light to the top-left corner and made the slider look
+            // dead. Fall back to Godot's live pointer when the cached one is
+            // unset.
+            if (pointer.X == 0 && pointer.Y == 0)
+            {
+                Godot.Vector2 live = Client.Game.GetViewport().GetMousePosition();
+                if (live.X != 0f || live.Y != 0f)
+                {
+                    pointer = new Point((int)live.X, (int)live.Y);
+                }
+            }
+            batcher.BeginGumpPass();
+            try
+            {
+                batcher.SetGumpUniform("ui_cursor", new Vector2(pointer.X, pointer.Y));
+                batcher.SetGumpUniform("ui_cursor_strength", strength);
+                batcher.SetGumpUniform("ui_cursor_radius", 260f);
+                batcher.SetGumpUniform("gump_relief", relief);
+                batcher.SetGumpUniform("ui_gump_pass", 1f);
+                LogGumpRelief(relief, cursorLight, strength, pointer, batcher.GumpMaterialPath);
+                _renderLists.DrawRenderLists(batcher, sbyte.MaxValue);
+            }
+            finally
+            {
+                batcher.EndGumpPass();
+            }
+
             Profiler.ExitContext(Profiler.ProfilerContext.RENDER_FRAME_UI);
 
             batcher.SetStencil(null);
@@ -416,8 +458,59 @@ namespace GUO.Game.Managers
             }
 
             batcher.SetStencil(DepthStencilState.Default);
-            _secondRenderLists.DrawRenderLists(batcher, sbyte.MaxValue);
+            // The second screen's gumps also get the pointer relief; the pass
+            // opens its own material just as the main UI draw does.
+            Profile uiProfile = ProfileManager.CurrentProfile;
+            bool cursorLight = uiProfile?.CursorLight == true;
+            float relief = System.Math.Clamp(uiProfile?.GumpRelief ?? 60, 0, 100) * 0.01f;
+            float strength = cursorLight && relief > 0.001f ? 0.55f : 0f;
+            Point pointer = Mouse.Position;
+            // PORT DEVIATION (GUO): Mouse.Position can stay (0,0) in a window
+            // launched without focus (the scripted default), which pinned the
+            // gump-relief light to the top-left corner and made the slider look
+            // dead. Fall back to Godot's live pointer when the cached one is
+            // unset.
+            if (pointer.X == 0 && pointer.Y == 0)
+            {
+                Godot.Vector2 live = Client.Game.GetViewport().GetMousePosition();
+                if (live.X != 0f || live.Y != 0f)
+                {
+                    pointer = new Point((int)live.X, (int)live.Y);
+                }
+            }
+            batcher.BeginGumpPass();
+            try
+            {
+                batcher.SetGumpUniform("ui_cursor", new Vector2(pointer.X, pointer.Y));
+                batcher.SetGumpUniform("ui_cursor_strength", strength);
+                batcher.SetGumpUniform("ui_cursor_radius", 260f);
+                batcher.SetGumpUniform("gump_relief", relief);
+                batcher.SetGumpUniform("ui_gump_pass", 1f);
+                LogGumpRelief(relief, cursorLight, strength, pointer, batcher.GumpMaterialPath);
+                _secondRenderLists.DrawRenderLists(batcher, sbyte.MaxValue);
+            }
+            finally
+            {
+                batcher.EndGumpPass();
+            }
+
             batcher.SetStencil(null);
+        }
+
+        // PORT DEVIATION (GUO): change-only relief diagnostic. One line when the
+        // slider, the cursor flag, the strength or the material changes, so the
+        // log shows whether the shader's three inputs are actually supplied.
+        private static string _lastGumpRelief = string.Empty;
+        private static void LogGumpRelief(float relief, bool cursorLight, float strength,
+            Point pointer, string material)
+        {
+            string signature = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{relief:0.000}|{cursorLight}|{strength:0.000}|{material}");
+            if (signature == _lastGumpRelief) return;
+            _lastGumpRelief = signature;
+            Godot.GD.Print(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"[gump-relief] value={relief:0.00} cursor={cursorLight} ui_pass=1 strength={strength:0.00} " +
+                $"radius=260 material={material} pointer={pointer.X},{pointer.Y}"));
         }
 
         public static void Add(Gump gump, bool front = true)

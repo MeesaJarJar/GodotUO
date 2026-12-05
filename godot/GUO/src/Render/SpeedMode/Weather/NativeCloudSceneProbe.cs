@@ -153,7 +153,7 @@ public partial class NativeCloudSceneProbe : Node
             _profile.ExperimentalWorldOverview=true;_profile.LightingSpeedMode=true;
             _profile.SpeedModeSunShadows=false;_profile.SpeedModeLampShadows=0;_profile.SpeedModeWindowLight=false;
             _profile.SpeedModeWeather=false;_profile.SpeedModeFog=false;_profile.SpeedModeReflections=false;
-            _profile.WaterStyle="classic";_profile.WindStrength=0;
+            _profile.WindStrength=0;
             world.CreatePlayer(1);world.MapIndex=0;
             world.Player.Graphic=0x190;world.Player.Name="Disconnected cloud fixture";
             world.Player.SetInWorldTile(1431,1691,20);

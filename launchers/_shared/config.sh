@@ -157,6 +157,13 @@ unset _guo_shared_dir
 : "${UO_COMFY_DIR:=}"
 : "${UO_COMFY_WORKFLOWS:=$UO_BUILD_DIR/art_exchange/workflows}"
 
+# --- DLSS5 offline bake (tools/dlss5_bake) -----------------------------------
+#  The folder holding comfyui-dlss5-pre-rtx and dlss5-standalone, and the
+#  logical safetensors the network loads. Both blank by default. Never commit
+#  the proprietary weights.
+: "${UO_DLSS_SRC:=}"
+: "${UO_DLSS_WEIGHTS:=}"
+
 # Optional Labs weather proof outputs (empty disables capture).
 : "${GUO_WEATHER_PROOF:=}"
 : "${GUO_WEATHER_PROOF_DIR:=}"

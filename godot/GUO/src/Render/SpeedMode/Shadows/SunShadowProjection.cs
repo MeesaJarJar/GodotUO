@@ -41,6 +41,16 @@ internal static class SunShadowProjection
         return (flags & excluded)==0 && (mobile || height>=3 || (flags & TileFlag.Foliage)!=0);
     }
 
+    // PORT DEVIATION (GUO): pinned sun direction from the Lighting panel. The
+    // same vector drives shadows, the projected sun mask and window rays.
+    public static (N2 Direction,float Length,float Strength) FromAngles(int azimuthDeg,int altitudeDeg)
+    {
+        float az=azimuthDeg*MathF.PI/180f;
+        float alt=Math.Clamp(altitudeDeg,1,90)*MathF.PI/180f;
+        float s=MathF.Max(.01f,MathF.Sin(alt));
+        return (new N2(MathF.Cos(az),MathF.Sin(az)),Math.Clamp(1/s,.8f,4),.55f);
+    }
+
     // minute is the server/shard's clock, never a machine wall clock. The
     // midnight moon uses the opposite solar arc; local time is not consulted.
     public static (N2 Direction,float Length,float Strength) FromShardMinute(int minute)

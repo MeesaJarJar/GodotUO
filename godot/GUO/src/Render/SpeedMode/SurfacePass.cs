@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Godot;
+using GUO.Configuration;
 using GUO.Renderer.SpeedMode;
 using RD = Godot.RenderingDevice;
 
@@ -11,17 +12,33 @@ namespace GUO.Renderer.DepthWorld;
 // ADR-0048: second pipelines only. All methods run on the rendering thread.
 internal sealed partial class OrderedWorldDevice
 {
-    private Rid _surfaceColor, _surfaceDepth, _surfaceFramebuffer;
+    private Rid _surfaceColor, _surfaceNormal, _surfaceDepth, _surfaceFramebuffer;
+    private Rid _surfaceFlatNormal;
     private Rid _surfaceShader, _surfaceResidentShader, _surfacePipeline, _surfaceResidentPipeline;
     private Rid _surfaceRows, _surfaceSet, _surfaceResidentSet;
     private uint _surfaceRowCapacity;
     private Rid _surfaceOriginBuffer,_surfaceOriginSet,_surfaceResidentOriginSet;
     private Vector2I _appliedSurfaceOrigin;
+    // PORT DEVIATION (GUO): last art-bump percent uploaded with the origin.
+    private int _appliedArtBump=-1;
+    // PORT DEVIATION (GUO): Stage 1 parallax depth, 1/10000 units.
+    private int _appliedParallax=-1;
+    // PORT DEVIATION (GUO): change-only floor-normal source diagnostic.
+    private static string _lastFloorSource;
+    // PORT DEVIATION (GUO): change-only surface-path presence diagnostic.
+    private static string _lastSurfacePresence;
     private bool _surfaceOriginValid;
     internal Vector2I SurfaceOrigin { get; private set; }
     private Rid _surfaceGeometry, _surfaceOrder, _surfaceStates, _surfaceResidentGeometry, _surfaceResidentOrder;
     private readonly Dictionary<TextureSet, Rid> _surfaceTextures = new(), _surfaceResidentTextures = new();
+    // PORT DEVIATION (GUO): per-frame usage tracking for the two surface caches,
+    // so a dense city's working set (>512 distinct sets) is not dumped and
+    // re-created every frame.
+    private readonly HashSet<TextureSet> _usedSurfaceTextures = new(), _usedSurfaceResidentTextures = new();
+    private readonly List<TextureSet> _expiredSurfaceTextures = new(), _expiredResidentSurfaceTextures = new();
     internal Texture2Drd SurfaceTexture { get; } = new();
+    // PORT DEVIATION (GUO): the art-normal attachment, beside the surface.
+    internal Texture2Drd SurfaceNormalTexture { get; } = new();
     private Rid[] _surfaceDynamicSets = Array.Empty<Rid>(), _surfaceResidentSets = Array.Empty<Rid>();
     internal static long SurfaceDrawCalls;
     internal bool SurfaceReady { get; private set; }
@@ -55,8 +72,11 @@ internal sealed partial class OrderedWorldDevice
             DepthCompareOperator = RD.CompareOperator.LessOrEqual };
         using var attachment = new RDPipelineColorBlendStateAttachment { EnableBlend = false,
             WriteR = true, WriteG = true, WriteB = true, WriteA = true };
+        // PORT DEVIATION (GUO): second attachment, the art-normal G-buffer.
+        using var normalAttachment = new RDPipelineColorBlendStateAttachment { EnableBlend = false,
+            WriteR = true, WriteG = true, WriteB = true, WriteA = true };
         using var blend = new RDPipelineColorBlendState {
-            Attachments = new Godot.Collections.Array<RDPipelineColorBlendStateAttachment> { attachment } };
+            Attachments = new Godot.Collections.Array<RDPipelineColorBlendStateAttachment> { attachment, normalAttachment } };
         var pipeline = _rd.RenderPipelineCreate(shader, _rd.FramebufferGetFormat(_surfaceFramebuffer), RD.InvalidId,
             RD.RenderPrimitive.Triangles, raster, samples, depth, blend);
         Require(pipeline, "surface pipeline");
@@ -70,18 +90,39 @@ internal sealed partial class OrderedWorldDevice
         var usage = RD.TextureUsageBits.ColorAttachmentBit | RD.TextureUsageBits.SamplingBit | RD.TextureUsageBits.CanCopyFromBit;
         if (!_rd.TextureIsFormatSupportedForUsage(RD.DataFormat.R16G16B16A16Sfloat, usage))
             throw new NotSupportedException("Lighting speed mode requires RGBA16F attachments.");
+        // PORT DEVIATION (GUO): the art-normal attachment is RGBA8 UNORM; it is
+        // data, never colour. Created with the surface so the framebuffer shape
+        // never changes; only the light pass reads it, and only when the option
+        // is on.
+        if (!_rd.TextureIsFormatSupportedForUsage(RD.DataFormat.R8G8B8A8Unorm, usage))
+            throw new NotSupportedException("Lighting speed mode normal maps require RGBA8 attachments.");
+        // Four art pages plus their four normal pages.
+        if (_rd.LimitGet(RD.Limit.MaxTexturesPerUniformSet) < 8
+            || _rd.LimitGet(RD.Limit.MaxSamplersPerUniformSet) < 8)
+            throw new NotSupportedException("Lighting speed mode needs eight art/normal descriptors.");
         using var format = new RDTextureFormat { Width = (uint)Size.X, Height = (uint)Size.Y,
             Depth = 1, ArrayLayers = 1, Mipmaps = 1, TextureType = RD.TextureType.Type2D,
             Format = RD.DataFormat.R16G16B16A16Sfloat, UsageBits = usage };
         using var view = new RDTextureView();
         _surfaceColor = _rd.TextureCreate(format, view);
         Require(_surfaceColor, "surface texture");
+        format.Format = RD.DataFormat.R8G8B8A8Unorm;
+        _surfaceNormal = _rd.TextureCreate(format, view);
+        Require(_surfaceNormal, "surface normal texture");
         format.Format = RD.DataFormat.D32Sfloat;
         format.UsageBits = RD.TextureUsageBits.DepthStencilAttachmentBit;
         _surfaceDepth = _rd.TextureCreate(format, view);
         Require(_surfaceDepth, "surface depth");
-        _surfaceFramebuffer = _rd.FramebufferCreate(new Godot.Collections.Array<Rid> { _surfaceColor, _surfaceDepth });
+        _surfaceFramebuffer = _rd.FramebufferCreate(new Godot.Collections.Array<Rid> { _surfaceColor, _surfaceNormal, _surfaceDepth });
         Require(_surfaceFramebuffer, "surface framebuffer");
+        // 1x1 flat normal: the fallback for a draw whose art page has no packed
+        // normal page (HD/SR texture or a page this Art never saw).
+        using var flatFormat = new RDTextureFormat { Width = 1, Height = 1, Depth = 1, ArrayLayers = 1,
+            Mipmaps = 1, TextureType = RD.TextureType.Type2D, Format = RD.DataFormat.R8G8B8A8Unorm,
+            UsageBits = RD.TextureUsageBits.SamplingBit | RD.TextureUsageBits.CanCopyFromBit };
+        _surfaceFlatNormal = _rd.TextureCreate(flatFormat, view,
+            new Godot.Collections.Array<byte[]> { new byte[] { 128, 128, 255, 255 } });
+        Require(_surfaceFlatNormal, "flat normal texture");
         _surfaceShader = SurfaceShaderRT("surface_dynamic.glsl.txt");
         _surfaceResidentShader = SurfaceShaderRT("surface_resident.glsl.txt");
         _surfacePipeline = SurfacePipelineRT(_surfaceShader);
@@ -96,6 +137,7 @@ internal sealed partial class OrderedWorldDevice
         Require(_surfaceOriginSet,"dynamic surface origin set");
         Require(_surfaceResidentOriginSet,"resident surface origin set");
         SurfaceTexture.TextureRdRid = _surfaceColor;
+        SurfaceNormalTexture.TextureRdRid = _surfaceNormal;
     }
 
     private Rid SurfaceStorageSetRT(Rid shader, params Rid[] buffers)
@@ -126,28 +168,99 @@ internal sealed partial class OrderedWorldDevice
         var cache = resident ? _surfaceResidentTextures : _surfaceTextures;
         if (!_resolvedTextures.TryGetValue(textures,out var resolved))
             throw new InvalidOperationException("Surface run has no matching colour texture transaction.");
+        long surfaceTextureStart = GUO.Utility.RuntimeTimings.Now();
         var key = new TextureSet(resolved.Art0,resolved.Art1,resolved.Art2,resolved.Art3,default,default);
-        if (cache.TryGetValue(key, out var existing) && _rd.UniformSetIsValid(existing)) return existing;
+        (resident ? _usedSurfaceResidentTextures : _usedSurfaceTextures).Add(key);
+        if (cache.TryGetValue(key, out var existing) && _rd.UniformSetIsValid(existing))
+        {
+            GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.SurfaceTexturesRT, surfaceTextureStart);
+            return existing;
+        }
+        // PORT DEVIATION (GUO): the parallel normal pages for the same slots.
+        // A page with no packed normal falls back to the 1x1 flat normal, so the
+        // descriptor is always valid and the shader still reads (128,128,255).
+        Rid normal0 = NormalPageRT(textures.Art0), normal1 = NormalPageRT(textures.Art1);
+        Rid normal2 = NormalPageRT(textures.Art2), normal3 = NormalPageRT(textures.Art3);
         using var a = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 0 }, key.Art0);
         using var b = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 1 }, key.Art1);
         using var c = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 2 }, key.Art2);
         using var d = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 3 }, key.Art3);
-        var set = _rd.UniformSetCreate(new Godot.Collections.Array<RDUniform> { a, b, c, d },
+        using var na = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 4 }, normal0);
+        using var nb = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 5 }, normal1);
+        using var nc = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 6 }, normal2);
+        using var nd = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 7 }, normal3);
+        var set = _rd.UniformSetCreate(new Godot.Collections.Array<RDUniform> { a, b, c, d, na, nb, nc, nd },
             resident ? _surfaceResidentShader : _surfaceShader, 1);
-        Require(set, "surface texture set"); cache[key] = set; return set;
+        Require(set, "surface texture set"); cache[key] = set;
+        GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.SurfaceTexturesRT, surfaceTextureStart);
+        return set;
+    }
+
+    // PORT DEVIATION (GUO): colour page (RenderingServer RID) -> its normal page.
+    private Rid NormalPageRT(Rid artPage)
+    {
+        if (GUO.Renderer.Arts.Art.TryGetNormalPage(artPage, out Rid normalPage))
+        {
+            try { return ResolveTextureRT(normalPage); }
+            catch { /* page torn down; fall through */ }
+        }
+        return _surfaceFlatNormal.IsValid ? _surfaceFlatNormal : _surfaceColor;
     }
 
     internal void RenderSurfaceRT(ReadOnlySpan<SurfaceRow> rows, ReadOnlySpan<Segment> segments, in Push frame,
         DepthWorldResident resident, int cameraX, int cameraY, int maxGroundZ, int landEnd, Vector2I origin)
     {
         SurfaceReady = false;
+        _usedSurfaceTextures.Clear();
+        _usedSurfaceResidentTextures.Clear();
         try
         {
             EnsureSurfaceRT();
-            if (!_surfaceOriginValid || _appliedSurfaceOrigin!=origin) {
-                Span<int> originRow=stackalloc int[4] { origin.X,origin.Y,0,0 };
+            // PORT DEVIATION (GUO): change-only proof the surface pass is
+            // writing static receivers, not only floors. The normal data
+            // itself is reported by Art's [height] lines.
+            int staticRows = 0;
+            foreach (SurfaceRow row in rows)
+            {
+                int kind = (int)(row.Data & 15u);
+                if (kind >= 2 && kind != 6) staticRows++;
+            }
+
+            int residentQuads = 0;
+            if (resident != null)
+                foreach (var draw in resident.Draws) residentQuads += (int)draw.Count;
+            string presence = $"static={staticRows > 0}|dynamic={rows.Length > 0}|" +
+                $"resident={residentQuads > 0}";
+            if (presence != _lastSurfacePresence)
+            {
+                _lastSurfacePresence = presence;
+                GD.Print($"[surface] dynamicRows={rows.Length} staticRows={staticRows} " +
+                    $"residentQuads={residentQuads} segments={segments.Length}");
+            }
+
+            // PORT DEVIATION (GUO): art-derived bump strength rides in the
+            // origin buffer's spare word (percent). It changes only when the
+            // slider moves, so the upload stays on the same path as the origin.
+            int artBump = Math.Clamp(ProfileManager.CurrentProfile?.SpeedModeArtBump ?? 0, 0, 100);
+            // PORT DEVIATION (GUO): change-only floor-normal diagnostic. The
+            // per-texel art promotion was reverted (diagonal sawtooth on the
+            // land atlas edge), so the G-buffer floor source is the per-tile
+            // MoGe normal plus the user's Art bump detail.
+            int floorRelief = ProfileManager.CurrentProfile?.SpeedModeFloorNormalStrength ?? 0;
+            string floorKey = $"terrain-per-tile|{artBump}|{floorRelief}";
+            if (floorKey != _lastFloorSource)
+            {
+                _lastFloorSource = floorKey;
+                GD.Print($"[floor] source=terrain-per-tile artBump={artBump} " +
+                    $"relief={floorRelief} (per-texel art mix reverted: sawtooth)");
+            }
+            int parallax = (int)MathF.Round(EffectiveParallax() * 10000f);
+            if (!_surfaceOriginValid || _appliedSurfaceOrigin!=origin || _appliedArtBump!=artBump
+                || _appliedParallax!=parallax) {
+                Span<int> originRow=stackalloc int[4] { origin.X,origin.Y,artBump,parallax };
                 Upload(_surfaceOriginBuffer,MemoryMarshal.AsBytes(originRow),0);
-                _appliedSurfaceOrigin=origin; _surfaceOriginValid=true;
+                _appliedSurfaceOrigin=origin; _surfaceOriginValid=true; _appliedArtBump=artBump;
+                _appliedParallax=parallax;
             }
             SurfaceOrigin=origin;
             if (!rows.IsEmpty)
@@ -174,22 +287,23 @@ internal sealed partial class OrderedWorldDevice
                     _surfaceResidentGeometry = _residentQuads; _surfaceResidentOrder = _residentVisible;
                 }
             }
-            // Descriptor sets borrow art views. Bound growth during long walks,
-            // using the same deferred-free lifetime as the colour device cache.
-            TrimSurfaceCacheRT(_surfaceTextures);
-            TrimSurfaceCacheRT(_surfaceResidentTextures);
             // Resolve all borrowed views before opening the draw list.
             if (_surfaceDynamicSets.Length < segments.Length) Array.Resize(ref _surfaceDynamicSets, Math.Max(16,segments.Length * 2));
             for (int i=0;i<segments.Length;i++) _surfaceDynamicSets[i]=SurfaceTexturesRT(segments[i].Textures,false);
             int residentCount = resident?.Draws.Count ?? 0;
             if (_surfaceResidentSets.Length < residentCount) Array.Resize(ref _surfaceResidentSets,Math.Max(16,residentCount * 2));
             for (int i=0;i<residentCount;i++) _surfaceResidentSets[i]=SurfaceTexturesRT(resident.Draws[i].Textures,true);
+            // Free exactly the sets nothing used this frame (the colour device cache
+            // does the same); no global dump when the working set passes 512.
+            ExpireSurfaceCacheRT(_surfaceTextures, _usedSurfaceTextures, _expiredSurfaceTextures);
+            ExpireSurfaceCacheRT(_surfaceResidentTextures, _usedSurfaceResidentTextures, _expiredResidentSurfaceTextures);
             _clear[0] = Colors.Transparent;
             long list = _rd.DrawListBegin(_surfaceFramebuffer, RD.DrawFlags.ClearColor0 | RD.DrawFlags.ClearDepth, _clear, 1.0f);
             if (list == RD.InvalidId) throw new InvalidOperationException("Surface DrawListBegin failed.");
             try
             {
                 Span<Push> push = stackalloc Push[1];
+                long residentDrawsStart = GUO.Utility.RuntimeTimings.Now();
                 for (int phase = 0; phase < 4; phase++)
                 {
                     if ((phase == 0 || phase == 2) && resident != null && resident.Draws.Count > 0)
@@ -228,6 +342,7 @@ internal sealed partial class OrderedWorldDevice
                         }
                     }
                 }
+                GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.SurfaceDrawLoop, residentDrawsStart);
             }
             finally { _rd.DrawListEnd(); }
             SurfaceReady = true;
@@ -237,11 +352,19 @@ internal sealed partial class OrderedWorldDevice
         catch { DisposeSurfaceRT(); throw; }
     }
 
-    private void TrimSurfaceCacheRT(Dictionary<TextureSet,Rid> cache)
+    private void ExpireSurfaceCacheRT(Dictionary<TextureSet, Rid> cache, HashSet<TextureSet> used, List<TextureSet> expired)
     {
-        if (cache.Count <= 512) return;
-        foreach (var set in cache.Values) if (_rd.UniformSetIsValid(set)) _rd.FreeRid(set);
-        cache.Clear();
+        // Same policy as the colour device cache: a set unused for a frame is freed;
+        // a set used every frame stays resident. No cache-wide dump.
+        expired.Clear();
+        foreach (var entry in cache)
+            if (!used.Contains(entry.Key)) expired.Add(entry.Key);
+        for (int i = 0; i < expired.Count; i++)
+        {
+            var key = expired[i];
+            if (cache.TryGetValue(key, out Rid set) && _rd.UniformSetIsValid(set)) _rd.FreeRid(set);
+            cache.Remove(key);
+        }
     }
 
     internal void DisableSurfaceRT() { SpeedModeBindings.Clear(this); SurfaceReady = false; if (_surfaceColor.IsValid) DisposeSurfaceRT(); }
@@ -254,6 +377,8 @@ internal sealed partial class OrderedWorldDevice
         SpeedModeBindings.Clear(this);
         SurfaceOrigin=default; _surfaceOriginValid=false;
         SurfaceTexture.TextureRdRid = default;
+        SurfaceNormalTexture.TextureRdRid = default;
+        _usedSurfaceTextures.Clear(); _usedSurfaceResidentTextures.Clear();
         if (_rd == null) return;
         foreach (var cache in new[] { _surfaceTextures, _surfaceResidentTextures })
         { foreach (var set in cache.Values) if (_rd.UniformSetIsValid(set)) _rd.FreeRid(set); cache.Clear(); }
@@ -261,7 +386,7 @@ internal sealed partial class OrderedWorldDevice
         FreeSpeedSet(ref _surfaceSet); FreeSpeedSet(ref _surfaceResidentSet); Free(ref _surfaceRows); _surfaceRowCapacity = 0;
         Free(ref _surfacePipeline); Free(ref _surfaceResidentPipeline);
         Free(ref _surfaceShader); Free(ref _surfaceResidentShader);
-        Free(ref _surfaceFramebuffer); Free(ref _surfaceDepth); Free(ref _surfaceColor);
+        Free(ref _surfaceFramebuffer); Free(ref _surfaceDepth); Free(ref _surfaceNormal); Free(ref _surfaceFlatNormal); Free(ref _surfaceColor);
         _surfaceGeometry = _surfaceOrder = _surfaceStates = _surfaceResidentGeometry = _surfaceResidentOrder = default;
     }
 }

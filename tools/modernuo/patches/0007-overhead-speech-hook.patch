@@ -1,0 +1,35 @@
+diff --git a/Projects/Server/Mobiles/Mobile.Messages.cs b/Projects/Server/Mobiles/Mobile.Messages.cs
+index 29331c5c6..e016d3dfe 100644
+--- a/Projects/Server/Mobiles/Mobile.Messages.cs
++++ b/Projects/Server/Mobiles/Mobile.Messages.cs
+@@ -115,15 +115,25 @@ public void Yell(int number, ReadOnlySpan<char> args = default) =>
+ 
+     // ---------- PublicOverheadMessage ----------
+ 
++    // GUO (ours): every overhead speech line a mobile emits (NPC and bot Say/Emote/Whisper/Yell).
++    // Player speech arrives through DoSpeech instead, so this fires for the shard's TTS broadcast
++    // only, which synthesises each line once and sends it to GUO clients in range. Game thread.
++    public static Action<Mobile, string, MessageType> OverheadSpeechSaid;
++
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+     public void PublicOverheadMessage(
+         MessageType type, int hue, bool ascii, ReadOnlySpan<char> text, bool noLineOfSight = true,
+         AccessLevel accessLevel = AccessLevel.Player
+-    ) => OutgoingMessagePackets.BroadcastMessage(
+-        m_Map, m_Location,
+-        Serial, Body, type, hue, 3, ascii, Language, Name, text,
+-        new PublicVisibilityFilter(this, noLineOfSight, accessLevel)
+-    );
++    )
++    {
++        OverheadSpeechSaid?.Invoke(this, text.ToString(), type);
++
++        OutgoingMessagePackets.BroadcastMessage(
++            m_Map, m_Location,
++            Serial, Body, type, hue, 3, ascii, Language, Name, text,
++            new PublicVisibilityFilter(this, noLineOfSight, accessLevel)
++        );
++    }
+ 
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+     public void PublicOverheadMessage(

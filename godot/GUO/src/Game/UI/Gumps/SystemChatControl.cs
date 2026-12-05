@@ -447,7 +447,7 @@ namespace GUO.Game.UI.Gumps
         {
             if (TextBoxControl != null)
             {
-                int lines = TextBoxControl.Text.Count('\n') + 1;
+                int lines = TextBoxControl.Text.AsSpan().Count('\n') + 1;
 
                 // the chat mode is always on the left and on the bottom
                 _currentChatModeLabel.X = CHAT_X_OFFSET;

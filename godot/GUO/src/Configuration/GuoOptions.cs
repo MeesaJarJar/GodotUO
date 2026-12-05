@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using GUO.Renderer.SpeedMode;
-using GUO.Renderer.Water;
 
 namespace GUO.Configuration;
 
@@ -33,7 +32,7 @@ internal static class GuoOptions
                     if (profile.SpeedModeLampShadows > 0) text += $", {profile.SpeedModeLampShadows} lamp shadows";
                     return text;
                 }
-                return "Classic lighting";
+                return profile.RealtimeLights ? "Classic realtime lights" : "Classic lighting";
             case GuoSection.Weather:
             {
                 bool enhanced = profile.LightingSpeedMode && SpeedModeDebug.Supported;
@@ -47,12 +46,7 @@ internal static class GuoOptions
                 return parts.Count == 0 ? "Weather effects off" : string.Join(", ", parts);
             }
             case GuoSection.World:
-            {
-                var choices = WaterRender.PlayerChoiceLists(profile);
-                int index = WaterRender.PlayerChoiceIndex(profile);
-                string water = index >= 0 && index < choices.Names.Length ? choices.Names[index] : "Classic";
-                return $"Water: {water}, world map {(profile.ExperimentalWorldOverview ? "on" : "off")}";
-            }
+                return $"World map {(profile.ExperimentalWorldOverview ? "on" : "off")}";
             default:
                 return "";
         }
@@ -61,7 +55,7 @@ internal static class GuoOptions
     internal const UoPlusFeature WeatherFeatures = UoPlusFeature.Fog | UoPlusFeature.Leaves | UoPlusFeature.Dust
         | UoPlusFeature.RainRings | UoPlusFeature.Puddles | UoPlusFeature.WetPlayer | UoPlusFeature.Sway;
     internal const UoPlusFeature LightingFeatures = UoPlusFeature.SpellLights;
-    internal const UoPlusFeature WorldFeatures = UoPlusFeature.WaterRipples | UoPlusFeature.ShallowShores;
+    internal const UoPlusFeature WorldFeatures = UoPlusFeature.None;
 
     internal static UoPlusFeature FeaturesOf(GuoSection section) => section switch
     {
@@ -100,7 +94,6 @@ internal static class GuoOptions
             p.ExperimentalWorldOverview = false;
             p.WorldOverviewStyle = 0;
             p.TouchUi = null;
-            p.WaterStyle = WaterRender.Classic;
             p.ShardWaterStyle = "";
         }
         var mask = FeaturesOf(section);

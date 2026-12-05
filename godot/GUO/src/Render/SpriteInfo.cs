@@ -26,6 +26,9 @@ namespace GUO.Renderer
         public Rectangle UV;
         public Point Center;
 
+        // PORT DEVIATION (GUO): SuperRes 4x key for animation frames (0 = none).
+        public ulong SrKey;
+
         public static readonly SpriteInfo Empty = new SpriteInfo { Texture = null };
     }
 }

@@ -54,6 +54,7 @@ namespace GUO.Renderer
         private const string ADD_SHADER_PATH = "res://src/Render/shaders/uo_hue_add.gdshader";
         private const string ATTENUATE_SHADER_PATH = "res://src/Render/shaders/uo_hue_attenuate.gdshader";
         private const string MESH_SHADER_PATH = "res://src/Render/shaders/uo_hue_mesh.gdshader";
+        private const string SPRITE_ARRAY_SHADER_PATH = "res://src/Render/shaders/uo_hue_sprite_array.gdshader";
         private const string LAND_ARRAY_SHADER_PATH = "res://src/Render/shaders/uo_hue_land_array.gdshader";
         private const string COVER_SHADER_PATH = "res://src/Render/shaders/uo_hue_cover.gdshader";
         private const string SPLAT_SHADER_PATH =
@@ -78,6 +79,10 @@ namespace GUO.Renderer
         private RenderTarget2D _currentTarget;
         private readonly ShaderMaterial _material;
         private readonly ShaderMaterial _plainSpriteMaterial;
+        // Gump relief's own material: selected only while a UI pass is open, so
+        // ui_gump_pass can stay 1 for the frame it was queued in.
+        private ShaderMaterial _gumpMaterial;
+        private bool _gumpPass;
 
         // One material per distinct non-default blend state. There are five in
         // the whole client, so this never grows.
@@ -101,6 +106,17 @@ namespace GUO.Renderer
         /// <summary>The terrain-layer shader: plain textured quad times
         /// vertex colour, like the splat one (built once, never pushed to).</summary>
         private readonly ShaderMaterial _layerMaterial;
+
+        // PORT DEVIATION (GUO): L4 procedural land. Legacy synthetic-probe
+        // hook for chunk land meshes; the lab itself now swaps the shader on
+        // MeshMaterial and leaves this null so land keeps its original item
+        // order under the additive light pass.
+#if GUO_LABS
+        internal ShaderMaterial LandMaterial;
+        internal ShaderMaterial MeshMaterial => _meshMaterial;
+        internal Shader MeshShader => _meshMaterial?.Shader;
+        private static bool _warnedProceduralArray;
+#endif
 
         // _currentMaterial is what SPRITES draw under, which SetBlendState
         // chooses. _nextMaterial is what the next item created will carry, and
@@ -171,6 +187,12 @@ namespace GUO.Renderer
             var shader = GD.Load<Shader>(SharedCoverShader ? COVER_SHADER_PATH : SHADER_PATH);
 
             _material = new ShaderMaterial { Shader = shader };
+            // PORT DEVIATION (GUO): gump relief needs a material of its own. The
+            // UI pass sets ui_gump_pass=1 around its draw; on a shared material
+            // that value is what the *whole frame* rasterises with, so resetting
+            // it after the UI draw turned the relief off again. This material is
+            // selected only while _gumpPass is set, so its uniforms can stay.
+            _gumpMaterial = new ShaderMaterial { Shader = GD.Load<Shader>(SHADER_PATH) };
             // The marker size is reserved only on the shared shader. Real
             // textures of that size must still draw as sprites, including UI.
             if (SharedCoverShader)
@@ -214,6 +236,11 @@ namespace GUO.Renderer
 
         /// <summary>Canvas draw commands added this frame: one per sprite, mesh or triangle list.</summary>
         public int Commands;
+
+        // PORT DEVIATION (GUO): stale-mesh guard diagnostics. A retained item
+        // may outlive a disposed chunk mesh; callers skip it instead of
+        // submitting a freed RID. Both counters stay at zero in normal play.
+        internal static long StaleMeshSkips, InvalidMeshSubmits;
 
         /// <summary>
         /// This frame's commands by kind -- plain rects, rects under a
@@ -289,6 +316,22 @@ namespace GUO.Renderer
         /// </remarks>
         public static bool BatchedWorld;
 
+        /// <summary>
+        /// PORT DEVIATION (GUO): Stage A of the layered-atlas rework,
+        /// --meshbatch. The runs <see cref="RunBatching"/> gathers go to the
+        /// canvas as one ArrayMesh each instead of one triangle array: the
+        /// submission path a layered atlas needs, because a canvas mesh carries
+        /// CUSTOM0 and <c>CanvasItemAddTriangleArray</c> does not. Off by
+        /// default, and the triangle-array path is untouched while it is.
+        /// </summary>
+        public static bool MeshBatchWorld;
+
+        /// <summary>
+        /// Whether sprites gather into runs at all. Either submission switch
+        /// needs them; --meshbatch only changes how they leave.
+        /// </summary>
+        private static bool RunBatching => BatchedWorld || MeshBatchWorld;
+
         private Texture2D _runTexture;
         private Rid _runItem;
         private readonly List<Vector2> _runPoints = new();
@@ -296,16 +339,44 @@ namespace GUO.Renderer
         private readonly List<Color> _runColors = new();
         private readonly List<int> _runIndices = new();
 
+        // PORT DEVIATION (GUO): the picking id-mirror (ADR-0023) batched the
+        // same way as the visible run. Without this, BatchedWorld would leave
+        // every batched sprite out of the id canvas and clicks would miss.
+        // Same corners and UVs, colours replaced by the object's id colour; the
+        // mirror shader already reads the id from COLOR.
+        private Texture2D _idRunTexture;
+        private readonly List<Vector2> _idRunPoints = new();
+        private readonly List<Vector2> _idRunUVs = new();
+        private readonly List<Color> _idRunColors = new();
+        private readonly List<int> _idRunIndices = new();
+
         /// <summary>Appends one quad (corners TL, TR, BL, BR) to the current run, starting a new run when it must.</summary>
         private void AppendToRun(Texture2D texture, Vector2 p0, Vector2 p1, Vector2 p2, Vector2 p3,
                                  Vector2 t0, Vector2 t1, Vector2 t2, Vector2 t3, Color modulate)
         {
             FlushCover();
-            if (!ReferenceEquals(texture, _runTexture) || _runItem != _current)
+
+            // PORT DEVIATION (GUO): --meshbatch-array. An item carrying the
+            // array material draws every page from one Texture2DArray, so the
+            // layer is per vertex and a texture change no longer ends the run.
+            bool arrayRun = _arrayMaterial != null && ReferenceEquals(_itemMaterial, _arrayMaterial);
+            int atlasLayer = arrayRun ? TextureArrayAtlas.LayerOf(texture) : -1;
+            if (arrayRun && atlasLayer < 0)
+            {
+                // The array failed after the material was chosen (an error
+                // path): drop back to the plain sprite item so this quad is
+                // never sampled from layers that no longer exist.
+                EnsureMaterial(_currentMaterial);
+                arrayRun = false;
+            }
+
+            if (_runItem != _current || arrayRun != _runArray
+                || (!arrayRun && !ReferenceEquals(texture, _runTexture)))
             {
                 FlushRun();
                 _runTexture = texture;
                 _runItem = _current;
+                _runArray = arrayRun;
             }
 
             int b = _runPoints.Count;
@@ -321,10 +392,120 @@ namespace GUO.Renderer
             _runColors.Add(modulate);
             _runColors.Add(modulate);
             _runColors.Add(modulate);
+
+            if (arrayRun)
+            {
+                // CUSTOM0.x is the page's layer; a mesh carries it and a
+                // triangle array cannot. Columns y..w are unused and zero.
+                for (int i = 0; i < 4; i++)
+                {
+                    _runCustom0.Add(atlasLayer);
+                    _runCustom0.Add(0f);
+                    _runCustom0.Add(0f);
+                    _runCustom0.Add(0f);
+                }
+            }
+
             for (int i = 0; i < _quadIndices.Length; i++)
             {
                 _runIndices.Add(b + _quadIndices[i]);
             }
+
+            if (_mirroring && CurrentObjectId != 0 && !_idSkip)
+            {
+                // PORT DEVIATION (GUO): --meshbatch-array. An array quad mirrors
+                // as a layer in one mesh run; anything else keeps the textured
+                // triangle-array run. A run holds one kind, so a kind change
+                // flushes; only a texture change ends the textured kind.
+                if (_idRunPoints.Count > 0 && _idRunArray != arrayRun)
+                {
+                    FlushIdRun();
+                }
+
+                if (!arrayRun && !ReferenceEquals(texture, _idRunTexture))
+                {
+                    FlushIdRun();
+                    _idRunTexture = texture;
+                }
+
+                // The visible quad rides its item's world-offset transform; the
+                // mirror item has no such transform, so the offset is baked into
+                // the id corners as MirrorRect and MirrorQuad do it.
+                Vector2 idOffset = _itemOffset;
+                int ib = _idRunPoints.Count;
+                _idRunPoints.Add(p0 + idOffset);
+                _idRunPoints.Add(p1 + idOffset);
+                _idRunPoints.Add(p2 + idOffset);
+                _idRunPoints.Add(p3 + idOffset);
+                _idRunUVs.Add(t0);
+                _idRunUVs.Add(t1);
+                _idRunUVs.Add(t2);
+                _idRunUVs.Add(t3);
+                Color id = IdColor(CurrentObjectId);
+                _idRunColors.Add(id);
+                _idRunColors.Add(id);
+                _idRunColors.Add(id);
+                _idRunColors.Add(id);
+
+                _idRunArray = arrayRun;
+                if (arrayRun)
+                {
+                    _idRunCustom0.Add(atlasLayer);
+                    _idRunCustom0.Add(0f);
+                    _idRunCustom0.Add(0f);
+                    _idRunCustom0.Add(0f);
+                    _idRunCustom0.Add(atlasLayer);
+                    _idRunCustom0.Add(0f);
+                    _idRunCustom0.Add(0f);
+                    _idRunCustom0.Add(0f);
+                    _idRunCustom0.Add(atlasLayer);
+                    _idRunCustom0.Add(0f);
+                    _idRunCustom0.Add(0f);
+                    _idRunCustom0.Add(0f);
+                    _idRunCustom0.Add(atlasLayer);
+                    _idRunCustom0.Add(0f);
+                    _idRunCustom0.Add(0f);
+                    _idRunCustom0.Add(0f);
+                }
+
+                for (int i = 0; i < _quadIndices.Length; i++)
+                {
+                    _idRunIndices.Add(ib + _quadIndices[i]);
+                }
+            }
+        }
+
+        /// <summary>Flushes the batched id quads into the mirror canvas.</summary>
+        private void FlushIdRun()
+        {
+            if (_idRunPoints.Count == 0)
+            {
+                _idRunTexture = null;
+                _idRunArray = false;
+                _idRunCustom0.Clear();
+                return;
+            }
+
+            if (_idRunArray)
+            {
+                // PORT DEVIATION (GUO): --meshbatch-array. One mesh for the whole
+                // run, the layer per vertex, no texture on the item.
+                FlushIdArrayRun();
+            }
+            else
+            {
+                RenderingServer.CanvasItemAddTriangleArray(
+                    IdItem(array: false), _idRunIndices.ToArray(), _idRunPoints.ToArray(), _idRunColors.ToArray(),
+                    _idRunUVs.ToArray(), null, null, RidOf(_idRunTexture));
+            }
+
+            _idRunPoints.Clear();
+            _idRunUVs.Clear();
+            _idRunColors.Clear();
+            _idRunIndices.Clear();
+            _idRunCustom0.Clear();
+            _idRunTexture = null;
+            _idRunArray = false;
         }
 
         /// <summary>Sends what is pending: a covering-land run (B4 fix 2c), then the quad run.</summary>
@@ -334,26 +515,39 @@ namespace GUO.Renderer
             FlushQuadRun();
         }
 
-        /// <summary>Sends the pending run, if there is one, as one triangle array.</summary>
+        /// <summary>Sends the pending run, if there is one, as one triangle array or, under --meshbatch, one ArrayMesh.</summary>
         private void FlushQuadRun()
         {
             FlushMultiMeshRun(); // PORT DEVIATION (GUO): --multimesh-sprites
+            FlushIdRun(); // PORT DEVIATION (GUO): keep the id mirror in the same order
+
             if (_runPoints.Count == 0)
             {
                 _runTexture = null;
+                _runArray = false;
+                _runCustom0.Clear();
                 return;
             }
 
             Commands++;
             Count(3, RidOf(_runTexture));
             _canvasCommands?.Bypass();
-            RenderingServer.CanvasItemAddTriangleArray(
-                _runItem, _runIndices.ToArray(), _runPoints.ToArray(), _runColors.ToArray(), _runUVs.ToArray(),
-                null, null, RidOf(_runTexture));
+            if (MeshBatchWorld)
+            {
+                FlushQuadRunMesh(); // PORT DEVIATION (GUO): --meshbatch
+            }
+            else
+            {
+                RenderingServer.CanvasItemAddTriangleArray(
+                    _runItem, _runIndices.ToArray(), _runPoints.ToArray(), _runColors.ToArray(), _runUVs.ToArray(),
+                    null, null, RidOf(_runTexture));
+            }
             _runPoints.Clear();
             _runUVs.Clear();
             _runColors.Clear();
             _runIndices.Clear();
+            _runCustom0.Clear(); // PORT DEVIATION (GUO): --meshbatch-array
+            _runArray = false;
             _runTexture = null;
         }
 
@@ -379,6 +573,11 @@ namespace GUO.Renderer
 
             _blendMaterials.Clear();
             _meshMaterial?.Dispose();
+#if GUO_LABS
+            // Synthetic probes may still set LandMaterial; the lab's shared
+            // mesh material is disposed below like any other batcher resource.
+            LandMaterial = null;
+#endif
             _material?.Dispose();
             _plainSpriteMaterial?.Dispose();
             _coverMarker?.Dispose();
@@ -391,13 +590,18 @@ namespace GUO.Renderer
             _splatMaterial?.Dispose();
             _layerMaterial?.Dispose();
 
-            if (_idItem.IsValid)
+            for (int i = 0; i < _idItems.Count; i++)
             {
-                RenderingServer.FreeRid(_idItem);
-                _idItem = default;
+                RenderingServer.FreeRid(_idItems[i]);
             }
 
+            _idItems.Clear();
+            _idItem = default;
+
             DisposeMultiMesh(); // PORT DEVIATION (GUO): --multimesh-sprites
+            DisposeMeshBatch(); // PORT DEVIATION (GUO): --meshbatch
+            DisposeIdMirrorArray(); // PORT DEVIATION (GUO): --meshbatch-array
+            DisposeWarmShaders(); // PORT DEVIATION (GUO): sprite-pipeline warm
         }
 
         public void SetBrightlight(float f)
@@ -426,6 +630,67 @@ namespace GUO.Renderer
             _waterUniforms[name] = value;
             SetOnAllMaterials(name, value);
         }
+
+        /// <summary>Sets any uniform on every sprite material (the UI pass uses
+        /// it for the pointer light and gump relief).</summary>
+        public void SetGlobalUniform(string name, Variant value)
+        {
+            SetOnAllMaterials(name, value);
+        }
+
+        /// <summary>
+        /// PORT DEVIATION (GUO): open a UI pass. While it is open plain sprites
+        /// draw with the gump material (uo_hue, which has the relief hook), never
+        /// the mesh/array/multimesh variants, and uniforms set with
+        /// <see cref="SetGumpUniform"/> reach only that material.
+        /// </summary>
+        internal void BeginGumpPass() => _gumpPass = true;
+
+        internal void EndGumpPass() => _gumpPass = false;
+
+        /// <summary>A uniform for the UI pass only (cursor relief), never world materials.</summary>
+        internal void SetGumpUniform(string name, Variant value)
+            => _gumpMaterial.SetShaderParameter(UniformName(name), value);
+
+        /// <summary>The shader the gump pass draws with (the relief diagnostic).</summary>
+        internal string GumpMaterialPath
+            => _gumpMaterial?.Shader?.ResourcePath is { Length: > 0 } path ? path : "null";
+
+#if GUO_LABS
+        /// <summary>
+        /// PORT DEVIATION (GUO): legacy L4 procedural land hook for synthetic
+        /// probes. The in-game lab no longer uses it; it swaps the shader on
+        /// MeshMaterial so chunk land stays under the additive light pass.
+        /// The caller owns the material. A material created after the first
+        /// frames must still see every global already pushed so replay them
+        /// here.
+        /// </summary>
+        internal void AdoptLandMaterial(ShaderMaterial material)
+        {
+            LandMaterial = material;
+            if (material == null)
+            {
+                return;
+            }
+
+            CopyGlobal("hue_texture", material);
+            CopyGlobal("light_texture", material);
+            CopyGlobal("brightlight", material);
+            CopyGlobal("circle_of_transparency_radius", material);
+            CopyGlobal("circle_of_transparency_center", material);
+
+            foreach (System.Collections.Generic.KeyValuePair<string, Variant> pair in _waterUniforms)
+            {
+                material.SetShaderParameter(UniformName(pair.Key), pair.Value);
+            }
+        }
+
+        private void CopyGlobal(string name, ShaderMaterial target)
+        {
+            StringName param = UniformName(name);
+            target.SetShaderParameter(param, _material.GetShaderParameter(param));
+        }
+#endif
 
         /// <summary>
         /// One StringName per uniform name, made once. SetShaderParameter
@@ -457,10 +722,15 @@ namespace GUO.Renderer
                 _orderedWorld.Reject("shared material changed during world capture");
             GpuWorld.Pass?.SetShared(param, value); // PORT DEVIATION (GUO): --gpu-world's materials share the hue uniforms
             _material.SetShaderParameter(param, value);
+            _gumpMaterial?.SetShaderParameter(param, value);
             _plainSpriteMaterial?.SetShaderParameter(param, value);
             _meshMaterial.SetShaderParameter(param, value);
             _landArrayMaterial.SetShaderParameter(param, value);
+#if GUO_LABS
+            LandMaterial?.SetShaderParameter(param, value); // PORT DEVIATION (GUO): L4 procedural land
+#endif
             _mmMaterial?.SetShaderParameter(param, value); // PORT DEVIATION (GUO): --multimesh-sprites
+            _arrayMaterial?.SetShaderParameter(param, value); // PORT DEVIATION (GUO): --meshbatch-array
 
             foreach (ShaderMaterial material in _blendMaterials.Values)
             {
@@ -495,6 +765,7 @@ namespace GUO.Renderer
         public void BeginFrame(bool deferRetainedHiding)
         {
             RetireCloudOverlayDraws(null, null, 0); // PORT DEVIATION (GUO): before pool reuse.
+            RetireWarmShaders(); // PORT DEVIATION (GUO): the shader warm is one frame old.
             bool previousRetainedFrame = _retainCanvasFrame;
             bool recovering = _deferredCanvasFrameOpen || _canvasRecoveryPending;
             // PORT DEVIATION (GUO): a missing EndFrame must not carry a
@@ -533,6 +804,7 @@ namespace GUO.Renderer
             _lastKind = -1;
             FramesBegun++;
             NextMultiMeshFrame(); // PORT DEVIATION (GUO): --multimesh-sprites
+            NextMeshBatchFrame(); // PORT DEVIATION (GUO): --meshbatch
             _coverRuns.NextFrame();
             _itemCount = 0;
             _sizedTexture = null;
@@ -571,6 +843,10 @@ namespace GUO.Renderer
                 }
             }
             OrderedCanvasItemsCleared += itemsToClear;
+            if (!_deferredCanvasFrameOpen)
+            {
+                MeshLayer.FlushRetiredMeshes();
+            }
         }
 
         public void Begin()
@@ -602,7 +878,13 @@ namespace GUO.Renderer
             _viewTransform = viewTransform; // PORT DEVIATION (GUO): --gpu-world's composite
             if (_mirroring)
             {
-                RenderingServer.CanvasItemSetTransform(_idItem, viewTransform); // PORT DEVIATION (GUO): ADR-0023
+                // PORT DEVIATION (GUO): ADR-0023. Every pooled mirror item takes
+                // the view transform; items made later in the frame take it in
+                // IdItem.
+                for (int i = 0; i < _idItems.Count; i++)
+                {
+                    RenderingServer.CanvasItemSetTransform(_idItems[i], viewTransform);
+                }
             }
 
             _sizedTexture = null;
@@ -662,6 +944,17 @@ namespace GUO.Renderer
 
         private bool _mirroring;
         private Rid _idItem;
+        private Rid _idCanvas;
+        private bool _idItemArray;
+        private int _idItemCount;
+
+        // ADR-0023: a canvas item carries one material for all its commands,
+        // and the mirror now needs two (the textured rect/triangle shader and
+        // the sprite-array mesh shader), so the mirror cuts items exactly as
+        // the main pool does: a new pooled item whenever the kind changes, in
+        // draw-index order, which is what keeps the ids in frame order.
+        private readonly List<Rid> _idItems = new();
+
         private static ShaderMaterial _idMaterial;
         private readonly Color[] _idColors = new Color[4];
         private readonly Vector2[] _idPoints = new Vector2[4];
@@ -692,15 +985,67 @@ void fragment() {
 }",
                 },
             };
-            if (!_idItem.IsValid)
+            _idCanvas = canvas;
+            for (int i = 0; i < _idItems.Count; i++)
             {
-                _idItem = RenderingServer.CanvasItemCreate();
-                RenderingServer.CanvasItemSetMaterial(_idItem, _idMaterial.GetRid());
-                RenderingServer.CanvasItemSetDefaultTextureFilter(_idItem, RenderingServer.CanvasItemTextureFilter.Nearest);
+                RenderingServer.CanvasItemSetParent(_idItems[i], canvas);
+                RenderingServer.CanvasItemClear(_idItems[i]);
             }
 
-            RenderingServer.CanvasItemSetParent(_idItem, canvas);
-            RenderingServer.CanvasItemClear(_idItem);
+            _idItem = default;
+            _idItemArray = false;
+            _idItemCount = 0;
+            _idMeshRunsUsed = 0;
+            _idRunPoints.Clear();
+            _idRunUVs.Clear();
+            _idRunColors.Clear();
+            _idRunIndices.Clear();
+            _idRunCustom0.Clear();
+            _idRunArray = false;
+            _idRunTexture = null;
+        }
+
+        /// <summary>
+        /// The mirror item commands go to for this kind: the same item while the
+        /// kind holds, a new pooled one when it changes. An item carries one
+        /// material for all its commands, so array meshes and textured rects
+        /// cannot share one; the pool's draw indices keep frame order.
+        /// </summary>
+        /// <remarks>
+        /// A pending mirror run is only ever open while the visible batcher is
+        /// batching. The immediate commands that bypass it -- MirrorRect and
+        /// MirrorBackgroundMesh -- flush the run first, and MirrorQuad is only
+        /// reached when the run path is off, so an immediate command can never
+        /// be painted before a run that was appended before it.
+        /// </remarks>
+        private Rid IdItem(bool array)
+        {
+            if (_idItem.IsValid && _idItemArray == array)
+            {
+                return _idItem;
+            }
+
+            int index = _idItemCount++;
+            Rid item;
+            if (index < _idItems.Count)
+            {
+                item = _idItems[index];
+            }
+            else
+            {
+                item = RenderingServer.CanvasItemCreate();
+                RenderingServer.CanvasItemSetParent(item, _idCanvas);
+                RenderingServer.CanvasItemSetDefaultTextureFilter(item, RenderingServer.CanvasItemTextureFilter.Nearest);
+                RenderingServer.CanvasItemSetDrawIndex(item, index);
+                _idItems.Add(item);
+            }
+
+            RenderingServer.CanvasItemSetMaterial(item, (array ? IdArrayMaterial : _idMaterial).GetRid());
+            RenderingServer.CanvasItemSetTransform(item, _viewTransform);
+            _idItem = item;
+            _idItemArray = array;
+
+            return item;
         }
 
         private static Color IdColor(int id) =>
@@ -714,7 +1059,8 @@ void fragment() {
             }
 
             rect.Position += _itemOffset;
-            RenderingServer.CanvasItemAddTextureRectRegion(_idItem, rect, RidOf(texture), source, IdColor(CurrentObjectId), false, false);
+            RenderingServer.CanvasItemAddTextureRectRegion(IdItem(array: false), rect, RidOf(texture), source,
+                IdColor(CurrentObjectId), false, false);
         }
 
         /// <summary>Set around a shadow: shadows are not the object, so they stay background.</summary>
@@ -733,7 +1079,8 @@ void fragment() {
                 return;
             }
 
-            RenderingServer.CanvasItemAddMesh(_idItem, mesh.GetRid(), new Transform2D(0f, offset), Colors.Black, texture.GetRid());
+            RenderingServer.CanvasItemAddMesh(IdItem(array: false), mesh.GetRid(), new Transform2D(0f, offset),
+                Colors.Black, texture.GetRid());
         }
 
         private void MirrorQuad(Texture2D texture)
@@ -750,7 +1097,8 @@ void fragment() {
                 _idPoints[i] = _quadPoints[i] + _itemOffset;
             }
 
-            RenderingServer.CanvasItemAddTriangleArray(_idItem, _quadIndices, _idPoints, _idColors, _quadUVs, null, null, RidOf(texture));
+            RenderingServer.CanvasItemAddTriangleArray(IdItem(array: false), _quadIndices, _idPoints, _idColors,
+                _quadUVs, null, null, RidOf(texture));
         }
         // END PORT DEVIATION (GUO)
 
@@ -837,12 +1185,47 @@ void fragment() {
         }
 
         /// <summary>
+        /// A live canvas mesh: the wrapper exists, the native object is alive,
+        /// and its RID is valid. A chunk unload can leave a retained item
+        /// pointing at a freed mesh; submitting it again floods mesh_storage.
+        /// </summary>
+        private static bool IsLiveMesh(ArrayMesh mesh)
+        {
+            if (mesh != null && GodotObject.IsInstanceValid(mesh) && mesh.GetRid().IsValid)
+            {
+                return true;
+            }
+
+            if (mesh != null)
+            {
+                StaleMeshSkips++;
+            }
+            return false;
+        }
+
+        /// <summary>
         /// All visible land as one mesh over LandPages' Texture2DArray
         /// (MergedLand, --merged-land=array): the land mesh shader's shading,
         /// one draw call.
         /// </summary>
         public void DrawLandArrayMesh(ArrayMesh mesh, Texture2DArray pages)
         {
+            if (!IsLiveMesh(mesh))
+            {
+                return;
+            }
+#if GUO_LABS
+            // The lab forces MergedLand.Array off. If another caller still
+            // reaches this path, CUSTOM0.w is the atlas layer, not a material
+            // id; keep the native land-array shader and say so once.
+            if (GUO.Labs.ProceduralTerrain.ProceduralTerrainLab.Enabled &&
+                !_warnedProceduralArray)
+            {
+                _warnedProceduralArray = true;
+                GD.Print("[procedural-land] merged land array is still active; " +
+                    "CUSTOM0.w is the atlas layer, so it stays native.");
+            }
+#endif
             EnsureStarted();
             SelectSpriteSampler(null);
             BindLandPages(pages);
@@ -861,6 +1244,55 @@ void fragment() {
         /// </summary>
         public void DrawSplatMesh(ArrayMesh mesh)
         {
+            DrawSplatMesh(mesh, Transform2D.Identity, 0f);
+        }
+
+        /// <summary>Same, with the splat's world depth for deferred ordering.</summary>
+        public void DrawSplatMesh(ArrayMesh mesh, float depth)
+        {
+            DrawSplatMesh(mesh, Transform2D.Identity, depth);
+        }
+
+        /// <summary>
+        /// Draws a baked gaussian-splat mesh with an explicit transform: the
+        /// translation rides the canvas item transform (cheap on camera move)
+        /// instead of being baked into the vertex buffer (expensive re-upload
+        /// of every gaussian position).
+        /// </summary>
+        public void DrawSplatMesh(ArrayMesh mesh, Transform2D transform)
+        {
+            DrawSplatMesh(mesh, transform, 0f);
+        }
+
+        private void DrawSplatMesh(ArrayMesh mesh, Transform2D transform, float depth)
+        {
+            if (!IsLiveMesh(mesh))
+            {
+                return;
+            }
+
+            // PORT DEVIATION (GUO): a splat mesh has no depth stream the ordered
+            // capture can consume, but rejecting the capture also disabled the
+            // speed-light attachment, and the frame silently fell back to the
+            // classic canvas lights (lamp pools and ambient changed when MoGe
+            // placed splats). Defer the mesh to the end of the world instead:
+            // the ordered pass and its enhanced lighting stay, and the splats
+            // are added over the presented world in the same render target, so
+            // they still receive the light composite. Deferred splats are
+            // sorted by world depth so they order against each other like the
+            // statics they replace.
+            if (OrderedWorldRecording)
+            {
+                _deferredSplats.Add((mesh, transform, depth));
+                return;
+            }
+
+            DrawSplatMeshNow(mesh, transform);
+        }
+
+        /// <summary>The real draw, after the ordered/deferred decision.</summary>
+        private void DrawSplatMeshNow(ArrayMesh mesh, Transform2D transform)
+        {
             _orderedWorld?.Reject("splat");
             EnsureStarted();
             SelectSpriteSampler(null);
@@ -868,8 +1300,12 @@ void fragment() {
             FlushRun();
             Commands++;
             Count(2, default);
-            CanvasMesh(_current, mesh.GetRid(), Transform2D.Identity, Colors.White, default);
+            CanvasMesh(_current, mesh.GetRid(), transform, Colors.White, default);
         }
+
+        /// <summary>Splat meshes waiting for the ordered world to present.</summary>
+        private readonly List<(ArrayMesh Mesh, Transform2D Transform, float Depth)> _deferredSplats = new();
+        internal int DeferredSplats => _deferredSplats.Count;
 
         /// <summary>
         /// A terrain-layer quad (ComfyUI underlays/overlays) on the batcher's
@@ -878,6 +1314,11 @@ void fragment() {
         /// </summary>
         public void DrawLayerMesh(ArrayMesh mesh, Texture2D texture)
         {
+            if (!IsLiveMesh(mesh))
+            {
+                return;
+            }
+
             _orderedWorld?.Reject("terrain layer");
             EnsureStarted();
             SelectSpriteSampler(null);
@@ -894,9 +1335,21 @@ void fragment() {
         /// </summary>
         public void DrawLandMesh(ArrayMesh mesh, Texture2D texture)
         {
+            if (!IsLiveMesh(mesh))
+            {
+                return;
+            }
+
             EnsureStarted();
             SelectSpriteSampler(null);
+#if GUO_LABS
+            // Safety: with the lab on this non-array merged mesh carries the
+            // material id in CUSTOM0.w (MergedLand.Put copies it), so it can
+            // use the same land material as DrawMeshLayer.
+            EnsureMaterial(LandMaterial ?? _meshMaterial);
+#else
             EnsureMaterial(_meshMaterial);
+#endif
             FlushRun();
             Commands++;
             Count(2, default);
@@ -925,20 +1378,29 @@ void fragment() {
                 return 0;
             }
 
+#if GUO_LABS
+            // PORT DEVIATION (GUO): L4 procedural land. Production only calls
+            // this for chunk land (RenderLists); statics use DrawMeshSprite.
+            EnsureMaterial(LandMaterial ?? _meshMaterial);
+#else
             EnsureMaterial(_meshMaterial);
+#endif
 
             for (int i = 0; i < layer.VisibleRunCount; i++)
             {
                 ref TextureRun run = ref layer.VisibleRuns[i];
                 ArrayMesh mesh = layer.GetRunMesh(i);
 
-                if (mesh == null || run.Texture == null)
+                if (!IsLiveMesh(mesh) || run.Texture == null)
                 {
                     continue;
                 }
 
                 // PORT DEVIATION (GUO): HD land runs use the chosen HD
-                // filter; native runs keep Nearest.
+                // filter; SuperRes runs use PointClamp (nearest) so adjacent
+                // tiles stay seamless at every zoom (LinearClamp caused an
+                // anti-aliased gap / grid between tiles). Native runs keep
+                // Nearest. Mipmaps still apply for minification.
                 bool wantHd = Arts.Art.IsHdTexture(run.Texture);
                 SamplerState want = wantHd ? Arts.Art.HdSampler(run.Texture) : SamplerState.PointClamp;
                 if (_sampler != want)
@@ -1033,6 +1495,18 @@ void fragment() {
 
             FlushCover();
             ArrayMesh mesh = layer.GetSpriteMesh(index);
+            if (!IsLiveMesh(mesh))
+            {
+                return 0;
+            }
+
+#if GUO_LABS
+            // PORT DEVIATION (GUO): L4 procedural land. Covering land is a
+            // land quad, so it uses the lab material when one is attached.
+            ShaderMaterial meshMaterial = LandMaterial ?? _meshMaterial;
+#else
+            ShaderMaterial meshMaterial = _meshMaterial;
+#endif
 
             // PORT DEVIATION (GUO): HD covering tiles use the chosen filter;
             // native keeps Nearest.
@@ -1048,12 +1522,12 @@ void fragment() {
             // The same route DrawMeshLayer takes: the offset on the item, the
             // mesh drawn untransformed. A run of covering tiles shares one item.
 
-            if (!ReferenceEquals(_itemMaterial, _meshMaterial) || _itemOffset != offset || samplerSwap)
+            if (!ReferenceEquals(_itemMaterial, meshMaterial) || _itemOffset != offset || samplerSwap)
             {
                 Vector2 keep = _worldOffset;
 
                 _worldOffset = offset;
-                _nextMaterial = _meshMaterial;
+                _nextMaterial = meshMaterial;
                 Cut(CutReason.Cover);
                 _nextMaterial = _currentMaterial;
                 _worldOffset = keep;
@@ -1079,6 +1553,54 @@ void fragment() {
 
             return 1;
         }
+
+#if GUO_LABS
+        /// <summary>
+        /// PORT DEVIATION (GUO): draws one loose (unmeshed) flat land sprite
+        /// under its per-class procedural material. Loose land has no CUSTOM0,
+        /// so the material forces the class id; the batcher's ordinary
+        /// material is restored and a cut keeps it off the next sprite.
+        ///
+        /// Only the canvas sprite seam. Ordered flat-land replay keeps its own
+        /// native record (Depth World recovery is not the canvas lab).
+        /// </summary>
+        internal void DrawLand
+        (
+            Texture2D texture,
+            Vector2 position,
+            Rectangle? sourceRectangle,
+            Vector3 color,
+            float rotation,
+            Vector2 origin,
+            Vector2 scale,
+            SpriteEffects effects,
+            float layerDepth,
+            ShaderMaterial material
+        )
+        {
+            if (material == null)
+            {
+                Draw(texture, position, sourceRectangle, color, rotation, origin,
+                    scale, effects, layerDepth);
+                return;
+            }
+
+            ShaderMaterial keepCurrent = _currentMaterial;
+            ShaderMaterial keepNext = _nextMaterial;
+
+            _currentMaterial = material;
+            Draw(texture, position, sourceRectangle, color, rotation, origin,
+                scale, effects, layerDepth);
+            _currentMaterial = keepCurrent;
+
+            // The command went into an item carrying `material`. Start a new
+            // item on the batcher's ordinary material so the next sprite does
+            // not inherit the land shader.
+            _nextMaterial = keepCurrent;
+            Cut(CutReason.Material);
+            _nextMaterial = keepNext;
+        }
+#endif
 
         /// <summary>
         /// Epic B, B4 fix 2c (--merged-cover): consecutive covering-land tiles,
@@ -1154,6 +1676,11 @@ void fragment() {
 
             Rid mesh = _coverRuns.Get(_cover);
             _cover.Clear();
+
+            if (!mesh.IsValid)
+            {
+                return;
+            }
 
             if (TryFlushCoverShared(mesh))
             {
@@ -1438,11 +1965,18 @@ void fragment() {
         // Explicit upstream SetSampler barriers retain their original behavior.
         private void SelectSpriteSampler(Texture2D texture)
         {
+            // PORT DEVIATION (GUO): SuperRes uses PointClamp (nearest) so
+            // adjacent sprites/tiles stay seamless at every zoom level.
             bool hd = Configuration.ProfileManager.CurrentProfile?.EnhancedHD == true && Arts.Art.IsHdTexture(texture);
-            if (!hd && !_hdSpriteSampler) return;
+            bool sr = !hd && Configuration.ProfileManager.CurrentProfile?.JarJarSuperRes == true
+                && (Arts.Art.IsSrTexture(texture) || Gumps.Gump.IsSrTexture(texture) || Texmaps.Texmap.IsSrTexture(texture) || GUO.Renderer.Animations.Animations.IsSrTexture(texture));
+            if (!hd && !sr && !_hdSpriteSampler)
+            {
+                return;
+            }
             SamplerState wanted = hd ? Arts.Art.HdSampler(texture) : SamplerState.PointClamp;
             if (_sampler != wanted) SetSampler(wanted);
-            _hdSpriteSampler = hd;
+            _hdSpriteSampler = hd || sr;
         }
 
         /// <summary>Scoped UI transform; clip children inherit it. Pop with ClipEnd.</summary>
@@ -1642,8 +2176,22 @@ void fragment() {
 
         public void DrawShadow(Texture2D texture, Vector2 position, Rectangle sourceRect, bool flip, float depth)
         {
-            float width = sourceRect.Width;
-            float height = sourceRect.Height * 0.5f;
+            DrawShadow(texture, position, sourceRect, flip, depth, 1f);
+        }
+
+        /// <summary>
+        /// Shadow whose slice is in <paramref name="texture"/>'s own pixel
+        /// space and whose quad is sized by <paramref name="scale"/>.
+        /// </summary>
+        /// <remarks>
+        /// PORT DEVIATION (GUO): a SuperRes 4x shadow frame passes its SR slice
+        /// (4x the native rect) with scale 0.25, which lands the quad exactly
+        /// where the native call does. Every existing caller keeps scale 1.
+        /// </remarks>
+        public void DrawShadow(Texture2D texture, Vector2 position, Rectangle sourceRect, bool flip, float depth, float scale)
+        {
+            float width = sourceRect.Width * scale;
+            float height = sourceRect.Height * 0.5f * scale;
             float translatedY = position.Y + height - 10;
             float ratio = height / width;
 
@@ -1681,19 +2229,45 @@ void fragment() {
             float depth
         )
         {
-            float h03 = sourceRect.Height * mod.X;
-            float h06 = sourceRect.Height * mod.Y;
-            float h09 = sourceRect.Height * mod.Z;
+            DrawCharacterSitted(texture, position, sourceRect, mod, hue, flip, depth, 1f);
+        }
+
+        /// <summary>
+        /// Sitted character whose slice is in <paramref name="texture"/>'s own
+        /// pixel space and whose quads are sized by <paramref name="scale"/>.
+        /// </summary>
+        /// <remarks>
+        /// PORT DEVIATION (GUO): a SuperRes 4x frame passes its SR slice (4x the
+        /// native rect) with scale 0.25. Every split below is a ratio of the
+        /// source height, so the scaled quad cuts at the same native rows and
+        /// the result matches the native call. Every existing caller keeps
+        /// scale 1.
+        /// </remarks>
+        public void DrawCharacterSitted
+        (
+            Texture2D texture,
+            Vector2 position,
+            Rectangle sourceRect,
+            Vector3 mod,
+            Vector3 hue,
+            bool flip,
+            float depth,
+            float scale
+        )
+        {
+            float h03 = sourceRect.Height * scale * mod.X;
+            float h06 = sourceRect.Height * scale * mod.Y;
+            float h09 = sourceRect.Height * scale * mod.Z;
 
             float sittingOffset = flip ? -8.0f : 8.0f;
 
-            float width = sourceRect.Width;
-            float widthOffset = sourceRect.Width + sittingOffset;
+            float width = sourceRect.Width * scale;
+            float widthOffset = width + sittingOffset;
 
             if (mod.X != 0.0f)
             {
                 DrawSittedSection(
-                    texture, ref sourceRect, ref hue, flip, depth, mod.X,
+                    texture, ref sourceRect, ref hue, flip, depth, mod.X, scale,
                     position.X + sittingOffset, position.Y,
                     position.X + widthOffset, position.Y,
                     position.X + sittingOffset, position.Y + h03,
@@ -1704,7 +2278,7 @@ void fragment() {
             if (mod.Y != 0.0f)
             {
                 DrawSittedSection(
-                    texture, ref sourceRect, ref hue, flip, depth, mod.Y,
+                    texture, ref sourceRect, ref hue, flip, depth, mod.Y, scale,
                     position.X + sittingOffset, position.Y + h03,
                     position.X + widthOffset, position.Y + h03,
                     position.X, position.Y + h06,
@@ -1715,7 +2289,7 @@ void fragment() {
             if (mod.Z != 0.0f)
             {
                 DrawSittedSection(
-                    texture, ref sourceRect, ref hue, flip, depth, mod.Z,
+                    texture, ref sourceRect, ref hue, flip, depth, mod.Z, scale,
                     position.X, position.Y + h06,
                     position.X + width, position.Y + h06,
                     position.X, position.Y + h09,
@@ -1731,6 +2305,7 @@ void fragment() {
             bool flip,
             float depth,
             float modValue,
+            float scale,
             float x0, float y0,
             float x1, float y1,
             float x2, float y2,
@@ -1745,9 +2320,11 @@ void fragment() {
             CalculateHalfPixelUVs(sourceRect, WidthOf(texture), HeightOf(texture),
                 out float sourceX, out float sourceY, out float sourceW, out float sourceH);
 
+            // uvYOffset is in native pixels; texture pixels per native pixel
+            // is 1/scale, so a 4x slice shifts four times as far.
             float invH = 1f / HeightOf(texture);
-            sourceY += uvYOffset * invH;
-            sourceH -= uvYOffset * invH;
+            sourceY += uvYOffset / scale * invH;
+            sourceH -= uvYOffset / scale * invH;
 
             byte effects = (byte)((flip ? SpriteEffects.FlipHorizontally : SpriteEffects.None) & (SpriteEffects)0x03);
 
@@ -2303,8 +2880,11 @@ void fragment() {
                 return;
             }
 
-            // PORT DEVIATION (GUO): the id mirror (ADR-0023) follows the plain path only.
-            if (rotationSin == 0f && rotationCos == 1f && effects == 0 && BatchedWorld && !_mirroring)
+            // PORT DEVIATION (GUO): the id mirror (ADR-0023) follows the plain
+            // path only; --meshbatch-array keeps runs (and their batched id
+            // mirror) going while the picking mirror is on.
+            if (rotationSin == 0f && rotationCos == 1f && effects == 0 && RunBatching
+                && (!_mirroring || MeshBatchArray))
             {
                 float x0 = destinationX - originX * destinationW, y0 = destinationY - originY * destinationH;
                 float x1 = x0 + destinationW, y1 = y0 + destinationH;
@@ -2339,6 +2919,7 @@ void fragment() {
                     sourceRect,
                     Encode(color)
                 );
+                FlushIdRun(); // PORT DEVIATION (GUO): keep the id mirror in frame order
                 MirrorRect(destinationRect, texture, sourceRect); // PORT DEVIATION (GUO): ADR-0023
 
                 return;
@@ -2437,15 +3018,19 @@ void fragment() {
             }
 
             Color modulate = Encode(color);
-            MirrorQuad(texture); // PORT DEVIATION (GUO): ADR-0023's id mirror, before any path returns
 
-            if (BatchedWorld && !_mirroring)
+            // PORT DEVIATION (GUO): --meshbatch-array also batches rotated
+            // quads while the id mirror is on; AppendToRun mirrors them itself.
+            // Every other path mirrors the quad up front, before it returns.
+            if (RunBatching && (!_mirroring || MeshBatchArray))
             {
                 if (CaptureOrderedQuad(texture, color)) return;
                 AppendToRun(texture, _quadPoints[0], _quadPoints[1], _quadPoints[2], _quadPoints[3],
                     _quadUVs[0], _quadUVs[1], _quadUVs[2], _quadUVs[3], modulate);
                 return;
             }
+
+            MirrorQuad(texture); // PORT DEVIATION (GUO): ADR-0023's id mirror, before any path returns
 
             if (TryAddAffineQuad(texture, modulate, color))
             {
@@ -2635,8 +3220,18 @@ void fragment() {
             _nextMaterial = _currentMaterial;
         }
 
-        private void EnsureSpriteMaterial(Texture2D texture, bool triangle = false)
+        private void EnsureSpriteMaterial(Texture2D texture, bool triangle = false, bool arrayOk = true)
         {
+            // PORT DEVIATION (GUO): gump relief. A UI pass always draws with the
+            // plain uo_hue material, which is the one carrying uo_gump_relief;
+            // the array/mesh/multimesh variants must never take a gump.
+            if (_gumpPass && !triangle)
+            {
+                Measure(texture);
+                EnsureMaterial(_gumpMaterial);
+                return;
+            }
+
             ShaderMaterial material = _currentMaterial;
             if (_plainSpriteMaterial != null && ReferenceEquals(material, _material))
             {
@@ -2644,9 +3239,25 @@ void fragment() {
                 // Triangle-array commands have no CUSTOM0 vertex input. Even
                 // an untaken branch in the shared shader requires that input
                 // when Godot creates their Vulkan pipeline.
-                if (SharedCoverReference || triangle || BatchedWorld || (_sizedWidth == CoverMarkerWidth && _sizedHeight == CoverMarkerHeight))
+                if (SharedCoverReference || triangle || RunBatching || (_sizedWidth == CoverMarkerWidth && _sizedHeight == CoverMarkerHeight))
                     material = _plainSpriteMaterial;
             }
+
+            // PORT DEVIATION (GUO): --meshbatch-array. A plain sprite whose page
+            // is a layer of the array draws from the array material, so the
+            // whole run is one mesh with the layer per vertex; under the id
+            // mirror that ALSO makes the mirror run one mesh (see FlushIdRun).
+            // Everything else (a custom blend, --shared-cover's shader, a
+            // command that binds its own texture: arrayOk=false) keeps the
+            // one-mesh-per-texture path.
+            if (MeshBatchArray && MeshBatchWorld && arrayOk && !triangle
+                && _plainSpriteMaterial == null && ReferenceEquals(material, _material)
+                && !TextureArrayAtlas.Broken
+                && TextureArrayAtlas.LayerOf(texture) >= 0)
+            {
+                material = ArrayMaterial;
+            }
+
             EnsureMaterial(material);
         }
 

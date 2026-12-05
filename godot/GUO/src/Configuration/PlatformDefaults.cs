@@ -49,7 +49,7 @@ namespace GUO.Configuration
         /// The table version this build writes. 0 means the profile predates
         /// platform defaults (every profile saved before GUO had them).
         /// </summary>
-        public const int CurrentVersion = 12;
+        public const int CurrentVersion = 13;
 
         /// <summary>The login screen's size, which every login gump is laid out for.</summary>
         private const int LoginWidth = 640;
@@ -198,7 +198,26 @@ namespace GUO.Configuration
                 BoolEntry(nameof(Profile.CanvasBackgroundLowPower), p => p.CanvasBackgroundLowPower, (p, v) => p.CanvasBackgroundLowPower = v, true, since: 6),
 
                 // v12: Enhanced HD stays off unless the player turns it on.
-                BoolEntry(nameof(Profile.EnhancedHD), p => p.EnhancedHD, (p, v) => p.EnhancedHD = v, false, since: 12)
+                BoolEntry(nameof(Profile.EnhancedHD), p => p.EnhancedHD, (p, v) => p.EnhancedHD = v, false, since: 12),
+
+                // v13: a browser has no RenderingDevice, so the enhanced (speed
+                // mode) lighting cannot run there. The classic realtime lights
+                // (ADR-0039) are its lit path: a CPU light field with lamp
+                // occlusion, sampled per pixel by a canvas shader and blended
+                // through the same light target. On for the web, and the GUO
+                // lighting sliders drive it (see GameScene.RealtimeLights).
+                // v13: the web CPU light field. Off by default from v14: its
+                // first build is a multi-second main-thread stall on WebGL2
+                // (shader compile + 88x88 field + geometry walk) and Firefox
+                // turns that into a slow-script freeze. It stays opt-in under
+                // Options > GUO until the build is staged and the geometry is
+                // translated instead of rebuilt on camera movement.
+                BoolEntry(nameof(Profile.RealtimeLights), p => p.RealtimeLights, (p, v) => p.RealtimeLights = v, false, since: 13),
+
+                // v13: motes are drawn by the canvas batcher (no RenderingDevice),
+                // so the browser can have them; they are off by default upstream.
+                BoolEntry(nameof(Profile.AtmosphereEnabled), p => p.AtmosphereEnabled, (p, v) => p.AtmosphereEnabled = v, true, since: 13),
+                IntEntry(nameof(Profile.AtmoMoteDensity), p => p.AtmoMoteDensity, (p, v) => p.AtmoMoteDensity = v, 10, since: 13)
             )
         };
 

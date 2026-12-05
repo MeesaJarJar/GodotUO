@@ -53,6 +53,10 @@ internal static class SkyLightTerms
         if(pc.screen_mode.w==2.0) {
             light=vec4(pc.ambient_roof.rgb*(roof*max(0.0,sun-(1.0-pc.origin_curve.w))),1); return;
         }
-        light=vec4(pc.ambient_roof.rgb*(roof*sun),1); return;
+        // PORT DEVIATION (GUO): cheap screen-space ambient occlusion (option).
+        // The tap loop now lives once in the shared fragment (see the ao block
+        // before `main`'s branches) because the lamp output uses it too; this
+        // seam only consumes the result. Off: ao stays 1.0, output unchanged.
+        light=vec4(pc.ambient_roof.rgb*(roof*sun)*ao,1); return;
 """;
 }

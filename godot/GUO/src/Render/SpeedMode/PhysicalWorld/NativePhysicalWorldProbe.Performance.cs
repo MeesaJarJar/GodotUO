@@ -236,7 +236,7 @@ public partial class NativePhysicalWorldProbe
                 settings = new { _profile.RealtimeLights, _profile.SpeedModeSunShadows, _profile.SpeedModeLampShadows,
                     _profile.SpeedModeWeather, _profile.SpeedModeSoften, _profile.SpeedModeNightFloor,
                     _profile.SpeedModeWindowLight, _profile.SpeedModeFog, _profile.SpeedModeReflections,
-                    _profile.SpeedModeMorningHaze, _profile.WindStrength, _profile.WaterStyle, _profile.DrawRoofs,
+                    _profile.SpeedModeMorningHaze, _profile.WindStrength, _profile.DrawRoofs,
                     _profile.ShadowsEnabled, _profile.ShadowsStatics, _profile.UseCustomLightLevel,
                     nativeOverall = 12, nativePersonal = 0 },
                 runtime = GUO.Host.PerfRuntimeIdentity.SceneSnapshot(),

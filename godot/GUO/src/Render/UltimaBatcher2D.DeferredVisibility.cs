@@ -47,6 +47,7 @@ public sealed partial class UltimaBatcher2D
                 state.RetainedHidden = true;
             }
             _deferredCanvasFrameOpen = false;
+            MeshLayer.FlushRetiredMeshes();
         }
         catch
         {
@@ -65,6 +66,7 @@ public sealed partial class UltimaBatcher2D
         // suffix, and queued raw/cover runs do not constitute a complete frame.
         _canvasCommands = null;
         _runPoints.Clear(); _runUVs.Clear(); _runColors.Clear(); _runIndices.Clear();
+        _runCustom0.Clear(); _runArray = false; // PORT DEVIATION (GUO): --meshbatch-array
         _runTexture = null; _runItem = default;
         // Pending instanced/replay sprites belong to the abandoned frame too.
         // Never let the next Begin/NewItem flush them back into cleared owners.
@@ -117,9 +119,12 @@ public sealed partial class UltimaBatcher2D
         }
         // The mirror is owned separately from the pool; do not leave a
         // partially drawn id image behind an aborted ordinary canvas frame.
-        if (_idItem.IsValid)
+        _idRunPoints.Clear(); _idRunUVs.Clear(); _idRunColors.Clear(); _idRunIndices.Clear();
+        _idRunCustom0.Clear(); _idRunArray = false; _idRunTexture = null; // PORT DEVIATION (GUO): --meshbatch-array
+        _idItemCount = 0; _idItem = default;
+        for (int i = 0; i < _idItems.Count; i++)
         {
-            try { RenderingServer.CanvasItemClear(_idItem); }
+            try { RenderingServer.CanvasItemClear(_idItems[i]); }
             catch { recovered = false; }
         }
         _canvasRecoveryPending = !recovered;

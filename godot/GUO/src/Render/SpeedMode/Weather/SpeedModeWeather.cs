@@ -34,12 +34,16 @@ internal sealed class SpeedModeWeather
         return state;
     }
 
+    internal static float RainIntensityFor(WeatherType? type, int count) =>
+        type is WeatherType.WT_RAIN or WeatherType.WT_STORM_BREWING
+            ? Math.Clamp(count / 70f, 0f, 1f) : 0f;
+
     // Transition table: target > wetness -> Wetting; target < wetness ->
     // Drying; equal nonzero -> Holding; equal zero -> Dry. A full-range
     // transition lasts 60 s up or 180 s down, independent of frame cadence.
     internal void Advance(WeatherType? type, int count, int wind, float windStrength, float seconds)
     {
-        RainIntensity = Water.RainSurfaceQuery.RainIntensity(type, count);
+        RainIntensity = RainIntensityFor(type, count);
         // ADR-0048: use enum names; snow (2) is not storm-brewing (3).
         // Morning haze is a separate constant preference added by the fog pass.
         FogDensity = type == WeatherType.WT_STORM_BREWING ? RainIntensity

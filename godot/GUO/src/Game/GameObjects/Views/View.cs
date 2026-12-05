@@ -99,6 +99,25 @@ namespace GUO.Game.GameObjects
             return false;
         }
 
+        // PORT DEVIATION (GUO): with speed-mode normal maps on, statics must
+        // draw the native atlas page. That page is packed in lockstep with the
+        // normal atlas, so its UV is also the normal/height UV. HD/SR/DLSS
+        // substitute a standalone colour texture whose RID has no normal page;
+        // the surface pass then binds the flat fallback and -normalstrength /
+        // -displacement have nothing to act on. Behind the existing toggle.
+        private static bool SpeedModeStaticsUseNativeAtlas()
+            => ProfileManager.CurrentProfile?.SpeedModeNormalMaps == true;
+
+        /// <summary>
+        /// PORT DEVIATION (GUO): staff Normals overlay. Records the drawn
+        /// static graphic (for "Bake visible") and, when the overlay is on and
+        /// this art has a baked normal, tints its art rect translucent green.
+        /// One extra quad per visible static; no light/depth involvement.
+        /// </summary>
+        protected static void DrawNormalOverlay(UltimaBatcher2D batcher, ushort graphic,
+            int posX, int posY, float depth)
+            => GUO.Renderer.Normals.NormalOverlay.DrawStatic(batcher, graphic, posX, posY, depth);
+
         protected static void DrawStatic(
             UltimaBatcher2D batcher,
             ushort graphic,
@@ -106,7 +125,6 @@ namespace GUO.Game.GameObjects
             int y,
             Vector3 hue,
             float depth,
-            bool isWet = false,
             VariantAtlas.VariantImage themed = null
         )
         {
@@ -119,7 +137,11 @@ namespace GUO.Game.GameObjects
             Rectangle uv = default;
             if (texture != null)
             {
-                uv = new Rectangle(0, 0, themed.Width, themed.Height);
+                // PORT DEVIATION (GUO): whole-image themes set a full Uv; the L4
+                // terrain lab serves page cells, which must not draw the page.
+                uv = themed.Uv.Width > 0
+                    ? themed.Uv
+                    : new Rectangle(0, 0, themed.Width, themed.Height);
             }
             else
             {
@@ -151,46 +173,27 @@ namespace GUO.Game.GameObjects
                 // Only pack HD textures use the user's HD filter choice.
                 // Native art stays nearest; Auto selects Point at 1:1
                 // texel display (scale == zoom), otherwise PointMipmaps.
-                if (themed == null && Client.Game.UO.Arts.TryGetHd(false, graphic, out Godot.Texture2D hdTex, out Rectangle hdUv, out _, out _))
+                // PORT DEVIATION (GUO): resolve HD variants only when one can
+                // actually apply. DlssBake defaults on but is a desktop bake
+                // pipeline; in the browser the chain is three lookups per
+                // sprite for nothing, which showed up in the Statics stage.
+                GUO.Configuration.Profile pf = GUO.Configuration.ProfileManager.CurrentProfile;
+                bool wantsHd = !SpeedModeStaticsUseNativeAtlas()
+                    && themed == null && pf != null
+                    && (pf.EnhancedHD || pf.JarJarSuperRes
+                        || (pf.DlssBake && !OperatingSystem.IsBrowser()));
+                if (wantsHd
+                    && (Client.Game.UO.Arts.TryGetHd(false, graphic, out Godot.Texture2D hdTex, out Rectangle hdUv, out _, out _) || Client.Game.UO.Arts.TryGetSr(false, graphic, out hdTex, out hdUv, out _, out _) || Client.Game.UO.Arts.TryGetDlss(false, graphic, out hdTex, out hdUv, out _, out _)))
                 {
                     var hdPos = new Vector2(x, y);
                     var hdScale = new Vector2((float)uv.Width / hdUv.Width, (float)uv.Height / hdUv.Height);
-                    if (isWet)
-                    {
-                        batcher.Draw(hdTex, hdPos, hdUv, hue, 0f, Vector2.Zero, hdScale, SpriteEffects.None, depth + 0.5f);
-                        var sin = (float)Math.Sin(Time.Ticks / 1000f);
-                        var cos = (float)Math.Cos(Time.Ticks / 1000f);
-                        var wet = new Vector2(hdScale.X * (1.1f + sin * 0.1f), hdScale.Y * (1.1f + cos * 0.5f * 0.1f));
-                        batcher.Draw(hdTex, hdPos, hdUv, hue, 0f, Vector2.Zero, wet, SpriteEffects.None, depth + 0.5f);
-                    }
-                    else
-                    {
-                        batcher.Draw(hdTex, hdPos, hdUv, hue, 0f, Vector2.Zero, hdScale, SpriteEffects.None, depth + 0.5f);
-                    }
+                    batcher.Draw(hdTex, hdPos, hdUv, hue, 0f, Vector2.Zero, hdScale, SpriteEffects.None, depth + 0.5f);
 
                     return;
                 }
 
                 var pos = new Vector2(x, y);
                 var scale = Vector2.One;
-                if (isWet)
-                {
-                    batcher.Draw(
-                        texture,
-                        pos,
-                        uv,
-                        hue,
-                        0f,
-                        Vector2.Zero,
-                        scale,
-                        SpriteEffects.None,
-                        depth + 0.5f
-                    );
-
-                    var sin = (float)Math.Sin(Time.Ticks / 1000f);
-                    var cos = (float)Math.Cos(Time.Ticks / 1000f);
-                    scale = new Vector2(1.1f + sin * 0.1f, 1.1f + cos * 0.5f * 0.1f);
-                }
 
                 batcher.Draw(
                     texture,
@@ -215,6 +218,26 @@ namespace GUO.Game.GameObjects
             float depth
         )
         {
+            // PORT DEVIATION (GUO): SuperRes 4x for gumps.
+            if (Client.Game.UO.Gumps.TryGetSr(graphic, out Texture2D srTex, out Rectangle srUv, out int srNatW, out int srNatH))
+            {
+                // SR is 4x; draw at 1/4 scale into the native footprint.
+                float sx = srNatW > 0 ? (float)srNatW / srUv.Width : 0.25f;
+                float sy = srNatH > 0 ? (float)srNatH / srUv.Height : 0.25f;
+                batcher.Draw(
+                    srTex,
+                    new Vector2(x, y),
+                    srUv,
+                    hue,
+                    0f,
+                    Vector2.Zero,
+                    new Vector2(sx, sy),
+                    SpriteEffects.None,
+                    depth + 0.5f
+                );
+                return;
+            }
+
             ref readonly var gumpInfo = ref Client.Game.UO.Gumps.GetGump(graphic);
 
             if (gumpInfo.Texture != null)
@@ -276,7 +299,7 @@ namespace GUO.Game.GameObjects
             // PORT DEVIATION (GUO): Enhanced HD, same rule-7 exception as
             // DrawStatic: native footprint, 1/k scale is implicit in the
             // dest rect (native size, HD source), with the chosen HD filter.
-            if (themed == null && Client.Game.UO.Arts.TryGetHd(false, graphic, out Godot.Texture2D hdTex, out Rectangle hdUv, out _, out _))
+            if (!SpeedModeStaticsUseNativeAtlas() && themed == null && (Client.Game.UO.Arts.TryGetHd(false, graphic, out Godot.Texture2D hdTex, out Rectangle hdUv, out _, out _) || Client.Game.UO.Arts.TryGetSr(false, graphic, out hdTex, out hdUv, out _, out _) || Client.Game.UO.Arts.TryGetDlss(false, graphic, out hdTex, out hdUv, out _, out _)))
             {
                 batcher.Draw(
                     hdTex,
@@ -316,7 +339,6 @@ namespace GUO.Game.GameObjects
             Vector3 hue,
             bool shadow,
             float depth,
-            bool isWet = false,
             VariantAtlas.VariantImage themed = null
         )
         {
@@ -368,7 +390,17 @@ namespace GUO.Game.GameObjects
                 // PORT DEVIATION (GUO): Enhanced HD, same rule-7 exception
                 // as DrawStatic: native footprint + 1/k scale, chosen HD
                 // filter for pack pixels; native shadow keeps Nearest.
-                if (themed == null && Client.Game.UO.Arts.TryGetHd(false, graphic, out Godot.Texture2D hdTex, out Rectangle hdUv, out _, out _))
+                // PORT DEVIATION (GUO): resolve HD variants only when one can
+                // actually apply. DlssBake defaults on but is a desktop bake
+                // pipeline; in the browser the chain is three lookups per
+                // sprite for nothing, which showed up in the Statics stage.
+                GUO.Configuration.Profile pf = GUO.Configuration.ProfileManager.CurrentProfile;
+                bool wantsHd = !SpeedModeStaticsUseNativeAtlas()
+                    && themed == null && pf != null
+                    && (pf.EnhancedHD || pf.JarJarSuperRes
+                        || (pf.DlssBake && !OperatingSystem.IsBrowser()));
+                if (wantsHd
+                    && (Client.Game.UO.Arts.TryGetHd(false, graphic, out Godot.Texture2D hdTex, out Rectangle hdUv, out _, out _) || Client.Game.UO.Arts.TryGetSr(false, graphic, out hdTex, out hdUv, out _, out _) || Client.Game.UO.Arts.TryGetDlss(false, graphic, out hdTex, out hdUv, out _, out _)))
                 {
                     var hdScale = new Vector2((float)artInfo.UV.Width / hdUv.Width, (float)artInfo.UV.Height / hdUv.Height);
                     if (shadow)
@@ -377,18 +409,7 @@ namespace GUO.Game.GameObjects
                         batcher.DrawShadow(artInfo.Texture, pos, artInfo.UV, false, depth + 0.25f);
                     }
 
-                    if (isWet)
-                    {
-                        batcher.Draw(hdTex, pos, hdUv, hue, 0f, Vector2.Zero, hdScale, SpriteEffects.None, depth + 0.5f);
-                        var sin = (float)Math.Sin(Time.Ticks / 1000f);
-                        var cos = (float)Math.Cos(Time.Ticks / 1000f);
-                        var wet = new Vector2(hdScale.X * (1.1f + sin * 0.1f), hdScale.Y * (1.1f + cos * 0.5f * 0.1f));
-                        batcher.Draw(hdTex, pos, hdUv, hue, 0f, Vector2.Zero, wet, SpriteEffects.None, depth + 0.5f);
-                    }
-                    else
-                    {
-                        batcher.Draw(hdTex, pos, hdUv, hue, 0f, Vector2.Zero, hdScale, SpriteEffects.None, depth + 0.5f);
-                    }
+                    batcher.Draw(hdTex, pos, hdUv, hue, 0f, Vector2.Zero, hdScale, SpriteEffects.None, depth + 0.5f);
 
                     return;
                 }
@@ -399,24 +420,6 @@ namespace GUO.Game.GameObjects
                 }
 
                 var scale = Vector2.One;
-                if (isWet)
-                {
-                    batcher.Draw(
-                        artInfo.Texture,
-                        pos,
-                        artInfo.UV,
-                        hue,
-                        0f,
-                        Vector2.Zero,
-                        scale,
-                        SpriteEffects.None,
-                        depth + 0.5f
-                    );
-
-                    var sin = (float)Math.Sin(Time.Ticks / 1000f);
-                    var cos = (float)Math.Cos(Time.Ticks / 1000f);
-                    scale = new Vector2(1.1f + sin * 0.1f, 1.1f + cos * 0.5f * 0.1f);
-                }
 
                 batcher.Draw(
                     artInfo.Texture,

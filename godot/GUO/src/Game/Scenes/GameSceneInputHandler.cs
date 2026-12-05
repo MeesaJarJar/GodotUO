@@ -26,6 +26,18 @@ namespace GUO.Game.Scenes
         private readonly bool[] _flags = new bool[5];
         private bool _followingMode;
         private uint _followingTarget;
+
+        // PORT DEVIATION (GUO): client menu can start following a mobile.
+        internal void Follow(Entity target)
+        {
+            if (target == null)
+            {
+                return;
+            }
+
+            _followingMode = true;
+            _followingTarget = target;
+        }
         private uint _holdMouse2secOverItemTime;
         private bool _isMouseLeftDown;
         private bool _isSelectionActive;
@@ -733,6 +745,14 @@ namespace GUO.Game.Scenes
                         }
                         else if (!_world.DelayedObjectClickManager.IsEnabled)
                         {
+                            // PORT DEVIATION (GUO): ask for the context menu at
+                            // once. It used to wait out MOUSE_DELAY_DOUBLE_CLICK
+                            // (the half-second delay before the menu appeared).
+                            if (_world.ClientFeatures.PopupEnabled)
+                            {
+                                GameActions.OpenPopupMenu(ent.Serial);
+                            }
+
                             _world.DelayedObjectClickManager.Set(
                                 ent.Serial,
                                 Mouse.Position.X,
@@ -751,6 +771,10 @@ namespace GUO.Game.Scenes
         private bool OnLeftMouseDoubleClick()
         {
             bool result = false;
+
+            // PORT DEVIATION (GUO): the popup now appears on the first click, so
+            // a double click dismisses it before acting on the object.
+            UIManager.GetGump<UI.Gumps.PopupMenuGump>()?.Dispose();
 
             if (!UIManager.IsMouseOverWorld)
             {

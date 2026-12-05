@@ -27,7 +27,25 @@ internal sealed class StoreClient : IDisposable
     private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false });
     // Hash-pinned downloads from a signed index may follow a mirror's redirect (GitHub release
     // assets redirect to their storage host); .NET never follows HTTPS to plain HTTP.
-    private readonly HttpClient _pinned = new(new HttpClientHandler { AllowAutoRedirect = true, MaxAutomaticRedirections = 5 });
+    private readonly HttpClient _pinned = new(PinnedHandler());
+
+    /// <summary>
+    /// The redirect budget is a desktop nicety: the browser's fetch handler owns
+    /// redirect policy and throws <see cref="PlatformNotSupportedException"/> on
+    /// this property. It used to be set in a field initializer, so every web
+    /// Options gump died while building its store section.
+    /// </summary>
+    private static HttpClientHandler PinnedHandler()
+    {
+        var handler = new HttpClientHandler { AllowAutoRedirect = true };
+
+        if (!OperatingSystem.IsBrowser())
+        {
+            handler.MaxAutomaticRedirections = 5;
+        }
+
+        return handler;
+    }
     private readonly string _root;
     private readonly int _profileVersion;
     private readonly Uri _base;

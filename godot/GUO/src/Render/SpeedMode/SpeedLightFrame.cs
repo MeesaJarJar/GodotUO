@@ -39,6 +39,9 @@ internal sealed class SpeedLightFrame
     internal Texture2D PhysicalShelter;
     internal bool WeatherShelterEnabled;
     internal float ShadowSoftnessTenths=3;
+    // PORT DEVIATION (GUO): specular controls and floor-normal relief. Zero
+    // specular and zero relief reproduce the old diffuse-only/flat-floor pass.
+    internal float Specular, Gloss=40, FloorNormalRelief=1f;
     internal System.Action<RenderingDevice,SpeedLightFrame> RenderInputs;
     internal System.Action ReleaseInputs;
     // Additive window patches run after the lamp list and before soften.

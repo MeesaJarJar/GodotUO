@@ -50,6 +50,7 @@ namespace GUO
     {
         private readonly float[] _intervalFixedUpdate = new float[2];
         private double _totalElapsed, _currentFpsTime;
+        private long _prevBuildsForFrame; // PORT DEVIATION (GUO): exact builds/frame
         private uint _totalFrames;
         private UltimaBatcher2D _uoSpriteBatch;
         private readonly RenderTargets _renderTargets = new();
@@ -295,6 +296,15 @@ namespace GUO
         public AudioManager Audio { get; private set; }
         public UltimaOnline UO { get; } = new UltimaOnline();
         public IPluginHost PluginHost { get; private set; }
+
+#if GUO_LABS
+        /// <summary>
+        /// PORT DEVIATION (GUO): the live batcher, for L4 render labs. It is
+        /// the instance this controller draws every frame with; a lab that
+        /// needs a material hook must not create a second one.
+        /// </summary>
+        internal UltimaBatcher2D SpriteBatch => _uoSpriteBatch;
+#endif
 
         /// <summary>The OS window, in the shape upstream's call sites expect.</summary>
         public GameWindow Window { get; }
@@ -943,6 +953,9 @@ namespace GUO
             if (GUO.Labs.CompetitionBench.CompetitionBenchClock.Active)
                 delta = GUO.Labs.CompetitionBench.CompetitionBenchClock.Step(ref _totalGameTime);
 #endif
+            // The frame period the -profile header divides by: Process includes
+            // Draw, so their sum is not the frame.
+            RuntimeTimings.FrameTick();
             double elapsedMilliseconds = delta * 1000.0;
 
             _totalGameTime += delta;
@@ -971,6 +984,11 @@ namespace GUO
                 RuntimeTimings.Add(RuntimeTimings.Stage.Draw, drawAt);
             }
             RuntimeTimings.Add(RuntimeTimings.Stage.Process, processAt);
+            // PORT DEVIATION (GUO): raw builds for THIS frame, measured in the
+            // frame loop rather than diffed in the gump, so "/f" is exact.
+            GUO.Game.Map.ChunkMesh.BuildsLastFrame =
+                GUO.Game.Map.ChunkMesh.BuildCount - _prevBuildsForFrame;
+            _prevBuildsForFrame = GUO.Game.Map.ChunkMesh.BuildCount;
         }
 
         private void Update(double elapsedMilliseconds)
@@ -1027,6 +1045,12 @@ namespace GUO
             long uiStage = PerfStages.Now();
             UIManager.Update();
             PerfStages.Add(PerfStages.Stage.UiUpdate, uiStage);
+
+            // PORT DEVIATION (GUO): SuperRes 4x committer (warms the SR LRU).
+            try { GUO.Renderer.SuperRes.SrCommit.Poll(); } catch { }
+            // PORT DEVIATION (GUO): walk the gump id space so every gump is
+            // upscaled, not only the ones that get opened.
+            try { Client.Game.UO.Gumps.PrewarmSrStep(4); } catch { }
             runtimeAt = RuntimeTimings.Add(RuntimeTimings.Stage.UiUpdate, runtimeAt);
 
             _totalElapsed += elapsedMilliseconds;

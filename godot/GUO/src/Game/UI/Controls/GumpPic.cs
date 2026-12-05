@@ -138,6 +138,13 @@ namespace GUO.Game.UI.Controls
             {
                 var texture = gumpInfo.Texture;
                 var sourceRectangle = gumpInfo.UV;
+                // PORT DEVIATION (GUO): SuperRes 4x for gumps (SR drawn into
+                // the native-size dest rect; the batcher scales the 4x source).
+                if (Client.Game.UO.Gumps.TryGetSr(Graphic, out Texture2D srTex, out Rectangle srUv, out _, out _))
+                {
+                    texture = srTex;
+                    sourceRectangle = srUv;
+                }
                 // PORT DEVIATION (GUO): typed payload preserves these snapshots
                 // and the callback's live Width/Height reads at flush.
                 renderLists.AddGumpWithAtlas(this, texture, x, y, sourceRectangle, hueVector, layerDepth);
@@ -226,6 +233,18 @@ namespace GUO.Game.UI.Controls
             var texture = gumpInfo.Texture;
             if (texture != null)
             {
+                if (Client.Game.UO.Gumps.TryGetSr(Graphic, out Texture2D srTex, out Rectangle srUv, out int srNatW, out int srNatH))
+                {
+                    texture = srTex;
+                    // scale the pic-in-pic bounds into SR space
+                    float sx = srNatW > 0 ? (float)srUv.Width / srNatW : 4f;
+                    float sy = srNatH > 0 ? (float)srUv.Height / srNatH : 4f;
+                    sourceBounds = new Rectangle(
+                        (int)(srUv.X + _picInPicBounds.X * sx),
+                        (int)(srUv.Y + _picInPicBounds.Y * sy),
+                        (int)(_picInPicBounds.Width * sx),
+                        (int)(_picInPicBounds.Height * sy));
+                }
                 renderLists.AddGumpWithAtlas(
                     batcher =>
                     {

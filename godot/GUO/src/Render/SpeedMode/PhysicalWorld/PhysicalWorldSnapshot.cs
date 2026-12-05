@@ -21,7 +21,13 @@ internal enum PhysicalMaterial : byte
 {
     None = 0, BlocksSun = 1, BlocksLocalLight = 2, BlocksWeather = 4, Receiver = 8,
     OpaqueStructure = BlocksSun | BlocksLocalLight | BlocksWeather | Receiver,
-    Terrain = BlocksSun | BlocksLocalLight | Receiver
+    // PORT DEVIATION (GUO): terrain is a sun receiver, not a sun occluder.
+    // Including the ground in the structural sun depth let each land tile
+    // shadow itself at the tile edges, painting the diamond grid on the ground.
+    Terrain = BlocksLocalLight | Receiver,
+    // A native floor is the same for the sun (it cannot shadow itself) but it
+    // still blocks a lamp from the storey below.
+    Floor = BlocksLocalLight | BlocksWeather | Receiver
 }
 
 internal enum PhysicalProvenance : byte { NativeTerrain, NativeFloor, ArtQualifiedWall, NeighbourRoof }

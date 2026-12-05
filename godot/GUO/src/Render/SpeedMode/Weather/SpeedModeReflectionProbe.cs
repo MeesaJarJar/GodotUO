@@ -2,7 +2,6 @@
 using System;
 using System.IO;
 using Godot;
-using GUO.Renderer.Water;
 
 namespace GUO.Renderer.SpeedMode.Weather;
 
@@ -75,35 +74,7 @@ public partial class SpeedModeReflectionProbe : Node
                 if (scale == 1) Save(after, "wet-reflections");
             }
             wet.HideForFallback();
-            using var waterShader = new Shader
-            {
-                Code = "shader_type canvas_item; render_mode unshaded;\n"
-                    + Godot.FileAccess.GetFileAsString("res://src/Render/shaders/uo_water.gdshaderinc")
-                    + "\nvoid fragment() { COLOR = vec4(water_shade(vec3(0.12,0.18,0.22), UV * water_reflection_target_size),1.0); }"
-            };
-            using var water = new ShaderMaterial { Shader = waterShader };
-            new LightingWaterStyle().Bind((name, value) => water.SetShaderParameter(name, value));
-            var waterRect = new ColorRect { Size = viewport.Size, Material = water };
-            viewport.AddChild(waterRect);
-            var waterOrigin = new Vector2I(6000, 4000);
-            Fill(surface, waterOrigin, 1, true);
-            surfaceTexture.Update(surface);
-            water.SetShaderParameter("water_surface_buffer", surfaceTexture);
-            water.SetShaderParameter("water_scene_color", colorTexture);
-            water.SetShaderParameter("water_reflection_target_size", new Vector2(1280, 720));
-            water.SetShaderParameter("water_reflection_origin", new Vector2(6000, 4000));
-            await Draw();
-            using var waterBefore = viewport.GetTexture().GetImage();
-            water.SetShaderParameter("water_has_reflections", true);
-            await Draw();
-            using var waterAfter = viewport.GetTexture().GetImage();
-            total += Check(waterBefore, waterAfter, 1);
-            Save(waterAfter, "water-reflections");
-            water.SetShaderParameter("water_has_reflections", false);
-            await Draw();
-            using var waterOff = viewport.GetTexture().GetImage();
-            Require(Same(waterBefore, waterOff), "Fixture reflection off must restore lighting water exactly");
-            GD.Print($"[speed-reflection] PASS: {total} pixels; wet/water, upright/both wall classes, 1x/2x grid, four-tap height/column consistency, wrong height/class rejection, cover/off, origin and storey-offset parity; no base-Z dependency.");
+            GD.Print($"[speed-reflection] PASS: {total} pixels; wet, upright/both wall classes, 1x/2x grid, four-tap height/column consistency, wrong height/class rejection, cover/off, origin and storey-offset parity; no base-Z dependency.");
             GetTree().Quit();
         }
         catch (Exception e)

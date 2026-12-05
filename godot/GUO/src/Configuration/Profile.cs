@@ -76,9 +76,23 @@ namespace GUO.Configuration
         public bool EnableFootstepsSound { get; set; } = true;
         public bool EnableCombatMusic { get; set; } = true;
         public bool ReproduceSoundsInBackground { get; set; }
-        // GUO L1: recorded pack zones/NPC audio is opt-in, including old profiles.
+        // PORT DEVIATION (GUO): recorded pack zones/NPC audio is opt-in, including old profiles.
         public bool ContentAudioEnabled { get; set; }
-
+        // PORT DEVIATION (GUO): paperdoll is shown as a MoGe splat when its PLY
+        // for the current loadout exists; clicking reverts to the flat doll.
+        // Off by default: the 3D paperdoll remains an opt-in experiment.
+        public bool Paperdoll3D { get; set; } = false;
+        // PORT DEVIATION (GUO): a very subtle omni light that follows the
+        // pointer, so the world visibly reacts to where the mouse is.
+        public bool CursorLight { get; set; } = true;
+        // PORT DEVIATION (GUO): gump art gets a luminance-derived relief lit by
+        // that pointer light. 0 keeps the old flat gumps exactly.
+        private int _gumpRelief = 60;
+        public int GumpRelief { get => _gumpRelief; set => _gumpRelief = Math.Clamp(value, 0, 100); }
+        // PORT DEVIATION (GUO): voice playback volume, NPC and self, on top of
+        // the distance curve (100 keeps the curve as-is).
+        private int _voiceVolume = 100;
+        public int VoiceVolume { get => _voiceVolume; set => _voiceVolume = Math.Clamp(value, 0, 100); }
         // fonts and speech
         public byte ChatFont { get; set; } = 1;
         public int SpeechDelay { get; set; } = 100;
@@ -133,6 +147,9 @@ namespace GUO.Configuration
         public bool TreeToStumps { get; set; }
         public bool EnableCaveBorder { get; set; }
         public bool HideVegetation { get; set; }
+        // PORT DEVIATION (GUO): season lock â€” override the shard's season packet.
+        public bool SeasonLockEnabled { get; set; }
+        public int SeasonLockSeason { get; set; } = 1; // 0 Spring, 1 Summer, 2 Fall, 3 Winter, 4 Desolation
         public int FieldsType { get; set; } // 0 = normal, 1 = static, 2 = tile
         public bool NoColorObjectsOutOfRange { get; set; }
         public bool UseCircleOfTransparency { get; set; }
@@ -396,7 +413,6 @@ namespace GUO.Configuration
         public int TerrainShadowsLevel { get; set; } = 15;
         public int AuraUnderFeetType { get; set; } // 0 = NO, 1 = in warmode, 2 = ctrl+shift, 3 = always
         public bool AuraOnMouse { get; set; } = true;
-        public bool AnimatedWaterEffect { get; set; } = false;
 
         public bool PartyAura { get; set; }
 
@@ -409,14 +425,102 @@ namespace GUO.Configuration
         public bool EnhancedHD { get; set; } = false;
         public HdFilterMode HdFilter { get; set; } = HdFilterMode.Auto;
 
+        // PORT DEVIATION (GUO): offline pre-baked DLSS5 static-art PNG
+        // overrides (produced by an external tool, never inferred at runtime).
+        // The client only loads and draws native-resolution 1:1 PNGs from
+        // override/DLSS/Statics. Default on; off is byte-identical native.
+        public bool DlssBake { get; set; } = true;
+        public float DlssBakeIntensity { get; set; } = 1.0f;  // provenance only; mirrors the offline bake manifest
+
+        // PORT DEVIATION (GUO): SuperRes 4x (ESRGAN realesr-general-x4v3)
+        // runtime upscale. Downloads a ~5MB ONNX on first use, upscales on a
+        // background worker, caches 4x PNGs under overrides/SR4x. Off by
+        // default; off is byte-identical native.
+        //
+        // In a browser it is always off, whatever the stored profile says:
+        // there is no native onnxruntime to load the model with (the download
+        // throws in the wasm runtime), and the bicubic fallback runs per
+        // sprite on the wasm main thread, which pins the tab. The setter still
+        // records the preference so a profile moved between machines keeps it.
+        private bool _jarJarSuperRes;
+
+        public bool JarJarSuperRes
+        {
+            get => _jarJarSuperRes && !OperatingSystem.IsBrowser();
+            set => _jarJarSuperRes = value;
+        }
+        public int DlssBakeProfile { get; set; } = 2;          // 2 = cinematic; provenance only
+
         // PORT DEVIATION (GUO): RETIRED 2026-11-14 (ADR-0039, owner decision). The CPU
         // Realtime lights drawing path is gone; lighting speed mode (ADR-0048) is the
         // realtime lighting. Kept only so old saved profiles load; nothing reads it.
         public bool RealtimeLights { get; set; } = false;
         // PORT DEVIATION (GUO): ADR-0048; no GPU resources while disabled.
-        public bool LightingSpeedMode { get; set; } = false;
+        private bool _lightingSpeedMode;
+        public bool LightingSpeedMode
+        {
+            get => _lightingSpeedMode;
+            set
+            {
+                if (_lightingSpeedMode == value) return;
+                ProfileChangeLog.Changed("lighting_speed_mode", _lightingSpeedMode, value);
+                _lightingSpeedMode = value;
+            }
+        }
         public int SpeedModeNightFloor { get; set; } = 3;
         public int SpeedModeSoften { get; set; } = 3;
+        // PORT DEVIATION (GUO): player light-shaping controls. Range and
+        // brightness are percentages (25..200); ambient is the sun/moon term.
+        private int _speedModeLightRange = 100;
+        public int SpeedModeLightRange { get => _speedModeLightRange; set => _speedModeLightRange = Math.Clamp(value, 25, 2000); }
+        private int _speedModeLightBrightness = 100;
+        public int SpeedModeLightBrightness { get => _speedModeLightBrightness; set => _speedModeLightBrightness = Math.Clamp(value, 25, 200); }
+        // PORT DEVIATION (GUO): raw per-light energy multiplier, separate from
+        // the perceptual brightness control. Many UO light sources carry a very
+        // small base energy (a candle is ~0.05), so this is the control that
+        // actually adds punch without touching the falloff shape.
+        private int _speedModeLightEnergy = 100;
+        public int SpeedModeLightEnergy { get => _speedModeLightEnergy; set => _speedModeLightEnergy = Math.Clamp(value, 25, 1000); }
+        private int _speedModeAmbientBrightness = 100;
+        public int SpeedModeAmbientBrightness
+        {
+            get => _speedModeAmbientBrightness;
+            set
+            {
+                int v = Math.Clamp(value, 0, 200);
+                if (v == _speedModeAmbientBrightness) return;
+                ProfileChangeLog.Changed("speed_mode_ambient_brightness", _speedModeAmbientBrightness, v);
+                _speedModeAmbientBrightness = v;
+            }
+        }
+        // PORT DEVIATION (GUO): simulated time of day (0..24, default noon).
+        // While SpeedModeTimeOfDayAuto is on it drives the sun azimuth,
+        // elevation, shadow strength, ambient brightness and tint together;
+        // the Sun / moon brightness and pinned sun angle sliders are then
+        // manual overrides and are ignored. Turning auto off restores them.
+        private float _speedModeTimeOfDay = 12f;
+        public float SpeedModeTimeOfDay
+        {
+            get => _speedModeTimeOfDay;
+            set
+            {
+                float v = Math.Clamp(value, 0f, 24f);
+                if (v.Equals(_speedModeTimeOfDay)) return;
+                ProfileChangeLog.Changed("speed_mode_time_of_day", _speedModeTimeOfDay, v);
+                _speedModeTimeOfDay = v;
+            }
+        }
+        private bool _speedModeTimeOfDayAuto = true;
+        public bool SpeedModeTimeOfDayAuto
+        {
+            get => _speedModeTimeOfDayAuto;
+            set
+            {
+                if (_speedModeTimeOfDayAuto == value) return;
+                ProfileChangeLog.Changed("speed_mode_time_of_day_auto", _speedModeTimeOfDayAuto, value);
+                _speedModeTimeOfDayAuto = value;
+            }
+        }
 #if GUO_LABS
         // PORT DEVIATION (GUO): ADR-local-lighting-clock, local test only.
         public bool LocalLightingTestTime { get; set; } = false;
@@ -430,11 +534,68 @@ namespace GUO.Configuration
         // PORT DEVIATION (GUO): ADR-0048 shadow/window sub-options apply only
         // inside LightingSpeedMode; the parent remains off on old profiles.
         private int _speedModeLampShadows = 6;
-        public int SpeedModeLampShadows { get => _speedModeLampShadows; set => _speedModeLampShadows = Math.Clamp(value, 0, 10); }
+        public int SpeedModeLampShadows { get => _speedModeLampShadows; set => _speedModeLampShadows = Math.Clamp(value, 0, 100); }
+        // PORT DEVIATION (GUO): lamp-shadow penumbra, percent of the 0.3-tile
+        // base. 0 keeps hard shadows; 300 gives a wide soft edge.
+        private int _speedModeShadowSoftness = 100;
+        public int SpeedModeShadowSoftness { get => _speedModeShadowSoftness; set => _speedModeShadowSoftness = Math.Clamp(value, 0, 300); }
         public bool SpeedModeSunShadows { get; set; } = true;
         public bool SpeedModeWindowLight { get; set; } = true;
         // PORT DEVIATION (GUO): ADR-0048 weather; require the default-off parent.
         public bool SpeedModeWeather { get; set; } = true;
+        // PORT DEVIATION (GUO): ambient occlusion for the speed-mode lighting
+        // pass (screen-space horizon AO in the ambient term). Off by default.
+        public bool SpeedModeAmbientOcclusion { get; set; } = false;
+        // PORT DEVIATION (GUO): per-pixel normal-based facing in the speed-mode
+        // light pass (reconstructs a normal from the surface buffer). Off by
+        // default; the asset normal-map path (MoGe2/Sobel bake) is the upgrade.
+        private bool _speedModeNormalMaps;
+        public bool SpeedModeNormalMaps
+        {
+            get => _speedModeNormalMaps;
+            set
+            {
+                if (_speedModeNormalMaps == value) return;
+                ProfileChangeLog.Changed("speed_mode_normal_maps", _speedModeNormalMaps, value);
+                _speedModeNormalMaps = value;
+            }
+        }
+        // PORT DEVIATION (GUO): per-light Blinn-Phong specular. 0 % keeps the
+        // old diffuse-only pass exactly; gloss is the exponent (1..100 mapped
+        // to 2..130 in the shader) and floor relief blends the baked floor
+        // normal toward the old flat up-normal (0 = old flat floors).
+        private int _speedModeSpecular = 100;
+        public int SpeedModeSpecular { get => _speedModeSpecular; set => _speedModeSpecular = Math.Clamp(value, 0, 200); }
+        private int _speedModeGloss = 40;
+        public int SpeedModeGloss { get => _speedModeGloss; set => _speedModeGloss = Math.Clamp(value, 1, 100); }
+        private int _speedModeFloorNormalStrength; // 0 keeps the artifact-free flat floor
+        public int SpeedModeFloorNormalStrength
+        {
+            get => _speedModeFloorNormalStrength;
+            set
+            {
+                int v = Math.Clamp(value, 0, 100);
+                if (v == _speedModeFloorNormalStrength) return;
+                ProfileChangeLog.Changed("speed_mode_floor_normal_strength", _speedModeFloorNormalStrength, v);
+                _speedModeFloorNormalStrength = v;
+            }
+        }
+        // PORT DEVIATION (GUO): art-derived bump. The height comes from the
+        // sprite's own luminance gradient instead of a MoGe bake, so brick
+        // courses, cobbles and shingles read as raised on every sprite, baked
+        // or not. 0 keeps the previous normal exactly (off-state parity).
+        private int _speedModeArtBump;
+        public int SpeedModeArtBump
+        {
+            get => _speedModeArtBump;
+            set
+            {
+                int v = Math.Clamp(value, 0, 100);
+                if (v == _speedModeArtBump) return;
+                ProfileChangeLog.Changed("speed_mode_art_bump", _speedModeArtBump, v);
+                _speedModeArtBump = v;
+            }
+        }
         public bool SpeedModeReflections { get; set; } = true;
         public bool SpeedModeFog { get; set; } = true;
         private int _speedModeMorningHaze;
@@ -469,9 +630,6 @@ namespace GUO.Configuration
 
         void System.Text.Json.Serialization.IJsonOnSerializing.OnSerializing() => ClampLoginZoom();
 
-        // PORT DEVIATION (GUO): preserve the existing styled-water user's
-        // ripples/wakes when first reading a profile predating UO+ flags.
-        // New profiles and explicitly saved off flags remain off.
         void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
         {
             ClampLoginZoom();
@@ -520,6 +678,69 @@ namespace GUO.Configuration
         public Dictionary<UoPlusFeature, int> UoPlusDensities { get; set; } = new();
         public int AmbientParticleDensity { get; set; } = 50; // percent, 0..100
         public int AmbientParticleCap { get; set; } = 128; // 0..512 per frame
+
+        // PORT DEVIATION (GUO): Atmosphere is a parallel, depth/light-aware
+        // layer (ADR: atmosphere). It never replaces the UO+ ambient effects.
+        // All values are user-tunable in GUO: Lighting and shadows -> Atmosphere.
+        public bool AtmosphereEnabled { get; set; } = false;
+        private int _atmoMoteDensity;
+        // PORT DEVIATION (GUO): 0-10,000% so the mote layer can be made 100x
+        // denser than the old 100% ceiling.
+        public int AtmoMoteDensity { get => _atmoMoteDensity; set => _atmoMoteDensity = Math.Clamp(value, 0, 10000); }
+        // PORT DEVIATION (GUO): atmosphere-only particle budget. The shared
+        // AmbientParticleCap stays with the UO+ ambient effects so a dense mote
+        // setting cannot starve (or be starved by) rain, leaves and dust.
+        private int _atmoParticleCap = 512;
+        public int AtmoParticleCap { get => _atmoParticleCap; set => _atmoParticleCap = Math.Clamp(value, 0, 32768); }
+        // (Light range lives above, at SpeedModeLightRange.)
+        private int _atmoMoteLightCatch = 100;
+        public int AtmoMoteLightCatch { get => _atmoMoteLightCatch; set => _atmoMoteLightCatch = Math.Clamp(value, 0, 200); }
+        private int _atmoMoteSize = 100;
+        public int AtmoMoteSize { get => _atmoMoteSize; set => _atmoMoteSize = Math.Clamp(value, 25, 300); }
+        // PORT DEVIATION (GUO): motes draw at a size picked inside this range,
+        // so a dust field is not a field of identical dots.
+        private int _atmoMoteSizeMin = 60;
+        public int AtmoMoteSizeMin { get => _atmoMoteSizeMin; set => _atmoMoteSizeMin = Math.Clamp(value, 25, 300); }
+        private int _atmoMoteSizeMax = 140;
+        public int AtmoMoteSizeMax { get => _atmoMoteSizeMax; set => _atmoMoteSizeMax = Math.Clamp(value, 25, 300); }
+        private int _atmoMoteDrift = 100;
+        public int AtmoMoteDrift { get => _atmoMoteDrift; set => _atmoMoteDrift = Math.Clamp(value, 0, 200); }
+        private int _atmoFogLayers;
+        public int AtmoFogLayers { get => _atmoFogLayers; set => _atmoFogLayers = Math.Clamp(value, 0, 3); }
+        private int _atmoFogDensity;
+        public int AtmoFogDensity { get => _atmoFogDensity; set => _atmoFogDensity = Math.Clamp(value, 0, 100); }
+        private int _atmoFogDistance = 100;
+        public int AtmoFogDistance { get => _atmoFogDistance; set => _atmoFogDistance = Math.Clamp(value, 25, 300); }
+        private int _atmoGroundMistDensity;
+        public int AtmoGroundMistDensity { get => _atmoGroundMistDensity; set => _atmoGroundMistDensity = Math.Clamp(value, 0, 100); }
+        private int _atmoGroundMistHeight = 50;
+        public int AtmoGroundMistHeight { get => _atmoGroundMistHeight; set => _atmoGroundMistHeight = Math.Clamp(value, 0, 100); }
+        public bool AtmoShaftsEnabled { get; set; } = true;
+        private int _atmoShaftStrength = 100;
+        public int AtmoShaftStrength { get => _atmoShaftStrength; set => _atmoShaftStrength = Math.Clamp(value, 0, 200); }
+        private int _atmoShaftLength = 100;
+        public int AtmoShaftLength { get => _atmoShaftLength; set => _atmoShaftLength = Math.Clamp(value, 25, 400); }
+        private int _atmoShaftDecay = 100;
+        public int AtmoShaftDecay { get => _atmoShaftDecay; set => _atmoShaftDecay = Math.Clamp(value, 0, 200); }
+        private int _atmoWind = 30;
+        public int AtmoWind { get => _atmoWind; set => _atmoWind = Math.Clamp(value, -100, 100); }
+        // PORT DEVIATION (GUO): the sun angle was shard-clock only, with no way
+        // to aim it. Override pins the direction for screenshots and taste.
+        public bool SunAngleOverride { get; set; }
+        private int _sunAzimuth = 45;
+        public int SunAzimuth { get => _sunAzimuth; set => _sunAzimuth = ((value % 360) + 360) % 360; }
+        private int _sunAltitude = 35;
+        public int SunAltitude { get => _sunAltitude; set => _sunAltitude = Math.Clamp(value, 1, 90); }
+        // PORT DEVIATION (GUO): ADR-0057 water surface. The level is mean + tide
+        // + seismic, all derived from the shard clock so every client agrees.
+        private int _waterLevel = -5;
+        public int WaterLevel { get => _waterLevel; set => _waterLevel = Math.Clamp(value, -40, 40); }
+        private int _tideAmplitude = 6;
+        public int TideAmplitude { get => _tideAmplitude; set => _tideAmplitude = Math.Clamp(value, 0, 40); }
+        private int _tidePeriodMinutes = 720;
+        public int TidePeriodMinutes { get => _tidePeriodMinutes; set => _tidePeriodMinutes = Math.Clamp(value, 1, 1440); }
+        private int _lightShafts = 35;
+        public int LightShafts { get => _lightShafts; set => _lightShafts = Math.Clamp(value, 0, 100); }
         // PORT DEVIATION (GUO): water render style (ADR-0037). "classic"
         // draws the tiles as upstream does; any other value names a water
         // style (Renderer.Water.WaterRender). Default classic.
@@ -530,6 +751,8 @@ namespace GUO.Configuration
         public int WaterTuneWave { get; set; } = 100;
         public int WaterTuneFoam { get; set; } = 100;
         public int WaterTuneGlint { get; set; } = 100;
+        // PORT DEVIATION (GUO): the classic animated-water tile effect toggle.
+        public bool AnimatedWaterEffect { get; set; } = false;
 
         // PORT DEVIATION (GUO): the first character without a saved default
         // gets the harbor look. Raw initializers above also decode sparse legacy profiles.
@@ -557,7 +780,7 @@ namespace GUO.Configuration
             set => _windStrength = float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : 0f;
         }
         // PORT DEVIATION (GUO): explicit, revocable consent to one shard water
-        // policy (ADR-0037 decision 8). Personal WaterStyle is never overwritten.
+        // policy (ADR-0037 decision 8). The personal choice is never overwritten.
         public string ShardWaterConsent { get; set; } = "";
         public string ShardWaterStyle { get; set; } = "";
 

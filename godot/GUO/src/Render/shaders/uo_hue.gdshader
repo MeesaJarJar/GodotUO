@@ -25,4 +25,5 @@ void vertex() {
 
 void fragment() {
 	COLOR = uo_shade(texture(TEXTURE, UV), SCREEN_UV, SCREEN_PIXEL_SIZE);
+	COLOR.rgb = uo_gump_relief(COLOR.rgb, UV, TEXTURE, SCREEN_UV, SCREEN_PIXEL_SIZE);
 }

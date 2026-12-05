@@ -11,7 +11,7 @@ using Godot;
 /// <remarks>
 /// What is left here is the part Godot does not do: resolving where the UO
 /// client data lives, parsing the flags the launchers pass, and starting the
-/// right mode. Keep game logic out of this file — it is plumbing.
+/// right mode. Keep game logic out of this file â€” it is plumbing.
 /// </remarks>
 public partial class Main : Node
 {
@@ -2154,6 +2154,22 @@ public partial class Main : Node
                 GUO.Renderer.UltimaBatcher2D.MergedCover = true;
             }
 
+            // PORT DEVIATION (GUO): the browser pays per draw call, and cover
+            // tiles were 308 separate meshes at 65 possible runs in a town
+            // scene. The merge is the same B4 fix 2c used on Windows (0 strict
+            // pixels of parity) and it already stands down while the picking
+            // mirror runs. Land-array mode stays off here: Compatibility has no
+            // texture arrays.
+            if (OperatingSystem.IsBrowser())
+            {
+                GUO.Renderer.UltimaBatcher2D.MergedCover = true;
+                // PORT DEVIATION (GUO): batch plain sprite quads into triangle
+                // runs. The picking id-mirror now batches in step (FlushIdRun),
+                // so runs no longer cost click targeting. Rotation, effects and
+                // the id pass keep the per-quad path.
+                GUO.Renderer.UltimaBatcher2D.BatchedWorld = true;
+            }
+
             var list = new List<string>(args);
             for (int i = 0; i < list.Count; i++)
             {
@@ -2193,6 +2209,71 @@ public partial class Main : Node
                     case "--depth-world":
                     case "--canvas-world":
                         // Production renderer selection is read before world gathering.
+                        break;
+                    case "--normal-strength":
+                        // Static relief strength for the speed-mode art-normal
+                        // path. 1 keeps the baked slope; the default is 3.
+                        // Session only, never saved to the profile.
+                        if (float.TryParse(Next(), System.Globalization.NumberStyles.Float,
+                                System.Globalization.CultureInfo.InvariantCulture, out float strength))
+                        {
+                            GUO.Renderer.DepthWorld.OrderedWorldDevice.NormalStrength =
+                                Math.Clamp(strength,
+                                    GUO.Renderer.DepthWorld.OrderedWorldDevice.MinNormalStrength,
+                                    GUO.Renderer.DepthWorld.OrderedWorldDevice.MaxNormalStrength);
+                        }
+
+                        break;
+                    case "--parallax":
+                        // Stage 1 parallax occlusion on statics. Off unless
+                        // given; a bare flag uses the default depth, a value
+                        // (--parallax 0.5) sets it. Session only, never saved.
+                        {
+                            float depth = GUO.Renderer.DepthWorld.OrderedWorldDevice.DefaultParallaxDepth;
+                            if (i + 1 < list.Count && float.TryParse(list[i + 1],
+                                    System.Globalization.NumberStyles.Float,
+                                    System.Globalization.CultureInfo.InvariantCulture, out float value))
+                            {
+                                depth = value;
+                                i++;
+                            }
+
+                            GUO.Renderer.DepthWorld.OrderedWorldDevice.ParallaxDepth =
+                                Math.Clamp(depth, 0f, 1f);
+                        }
+
+                        break;
+                    case "--displacement":
+                        // Stage 1 displacement mapping on statics. Off unless
+                        // given; a bare flag uses 1, a value (--displacement
+                        // 1.5) sets the scale. Session only, never saved.
+                        {
+                            float scale =
+                                GUO.Renderer.DepthWorld.OrderedWorldDevice.DefaultDisplacementScale;
+                            if (i + 1 < list.Count && float.TryParse(list[i + 1],
+                                    System.Globalization.NumberStyles.Float,
+                                    System.Globalization.CultureInfo.InvariantCulture, out float value))
+                            {
+                                scale = value;
+                                i++;
+                            }
+
+                            GUO.Renderer.DepthWorld.OrderedWorldDevice.DisplacementScale =
+                                Math.Clamp(scale, 0f,
+                                    GUO.Renderer.DepthWorld.OrderedWorldDevice.MaxDisplacementScale);
+                        }
+
+                        break;
+                    case "--displacement-steps":
+                        // Grid resolution of the displaced variant. Compile-time
+                        // per run: 8 (default) or 16 are the useful sizes.
+                        if (int.TryParse(Next(), System.Globalization.NumberStyles.Integer,
+                                System.Globalization.CultureInfo.InvariantCulture, out int steps))
+                        {
+                            GUO.Renderer.DepthWorld.OrderedWorldDevice.DisplacementSteps =
+                                Math.Clamp(steps, 2, 32);
+                        }
+
                         break;
                     case "--depth-probe":
                         o.Mode = RunMode.DepthProbe;
@@ -2360,6 +2441,17 @@ public partial class Main : Node
                         break;
                     case "--batched-world":
                         GUO.Renderer.UltimaBatcher2D.BatchedWorld = true;
+                        break;
+                    case "--meshbatch":
+                        // Stage A: the batched run goes out as one ArrayMesh.
+                        GUO.Renderer.UltimaBatcher2D.MeshBatchWorld = true;
+                        break;
+                    case "--meshbatch-array":
+                        // Stage B: the run samples every atlas page from one
+                        // Texture2DArray, so a texture change does not end it.
+                        // Implies --meshbatch.
+                        GUO.Renderer.UltimaBatcher2D.MeshBatchWorld = true;
+                        GUO.Renderer.UltimaBatcher2D.MeshBatchArray = true;
                         break;
                     case "--perf-probe":
                         o.PerfProbe = true;

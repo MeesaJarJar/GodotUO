@@ -195,7 +195,7 @@ public partial class NativeCloudCompositeProbe : Node
             _profile.SpeedModeSunShadows = false; _profile.SpeedModeLampShadows = 0;
             _profile.SpeedModeWindowLight = false; _profile.SpeedModeWeather = false;
             _profile.SpeedModeFog = false; _profile.SpeedModeReflections = false;
-            _profile.WaterStyle = "classic"; _profile.WindStrength = 0;
+            _profile.WindStrength = 0;
             var world = _game.UO.World;
             world.CreatePlayer(1); world.MapIndex = 0; world.Player.Graphic = 0x190;
             world.Player.Name = "Disconnected cloud composite diagnostic";

@@ -229,6 +229,30 @@ namespace GUO.Game.UI.Gumps
 
             dict["Graphics"] = $"0x{obj.Graphic:X4}";
             dict["Hue"] = $"0x{obj.Hue:X4}";
+            // PORT DEVIATION (GUO): whether this sprite carries a baked MoGe
+            // normal map (the lazily-baked filename is the whole story: the
+            // art resolver reads it if the file exists, else flat +Z).
+            try
+            {
+                bool isLand = obj is Land;
+                if (Configuration.ProfileManager.CurrentProfile?.SpeedModeNormalMaps == true)
+                {
+                    if (Client.Game?.UO?.FileManager?.Arts != null
+                        && Client.Game.UO.FileManager.Arts.TryGetNormalPath(isLand, obj.Graphic, out string normalPath)
+                        && !string.IsNullOrEmpty(normalPath))
+                        dict["NormalMap"] = $"baked: {normalPath}";
+                    else
+                        dict["NormalMap"] = "flat (no MoGe bake yet)";
+                }
+                else
+                {
+                    dict["NormalMap"] = "off (normal-map facing is disabled)";
+                }
+            }
+            catch
+            {
+                dict["NormalMap"] = "normal check unavailable";
+            }
             dict["Position"] = $"X={obj.X}, Y={obj.Y}, Z={obj.Z}";
             dict["PriorityZ"] = obj.PriorityZ.ToString();
             dict["Distance"] = obj.Distance.ToString();

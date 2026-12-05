@@ -16,21 +16,20 @@ namespace GUO.Host;
 /// <remarks>
 /// <list type="bullet">
 /// <item><c>plain</c>: what ClassicUO has and nothing it does not. Realtime
-/// lights, spell lights, ambient particles, water ripples and every UO+ flag
-/// off; Classic water; HD filter Auto. The caller pairs it with
+/// lights, spell lights, ambient particles and every UO+ flag off; HD filter
+/// Auto. The caller pairs it with
 /// <c>--merged-land=off --merged-cover=off --postfx off</c>.</item>
-/// <item><c>lean</c>: plain with optional HD, sprite/static/terrain shadows
-/// and animated water explicitly disabled, for an effects-off FPS cohort.</item>
+/// <item><c>lean</c>: plain with optional HD and sprite/static/terrain shadows
+/// explicitly disabled, for an effects-off FPS cohort.</item>
 /// <item><c>defaults</c>: the profile untouched (a new scratch profile is
 /// GUO's shipped defaults).</item>
 /// <item><c>uoplus-max</c>: realtime lights with spell lights, every
 /// available UO+ feature at density 100, the particle cap at its maximum,
-/// the realistic water style with ripples, HD filter Smooth, shadows on.
-/// The caller pairs it with a post-processing look.</item>
+/// HD filter Smooth, shadows on. The caller pairs it with a post-processing
+/// look.</item>
 /// </list>
 /// Settings that the renderer reads from the profile each frame (lights,
-/// particles, HD filter) take effect at once; water is re-baked through
-/// <see cref="GUO.Renderer.Water.WaterRender.Changed"/>.
+/// particles, HD filter) take effect at once.
 /// </remarks>
 internal static class PerfProfilePreset
 {
@@ -53,8 +52,8 @@ internal static class PerfProfilePreset
                 UoPlusOptions.DisableAll(p);
                 p.LightingSpeedMode=name=="lighting-speed";
                 p.SpeedModeNightFloor=3; p.SpeedModeSoften=3;
+                p.RealtimeLights = false;
                 p.AmbientParticleDensity = 0;
-                p.WaterStyle = GUO.Renderer.Water.WaterRender.Classic;
                 p.HdFilter = HdFilterMode.Auto;
                 if (name == "lean")
                 {
@@ -62,19 +61,17 @@ internal static class PerfProfilePreset
                     p.ShadowsEnabled = false;
                     p.ShadowsStatics = false;
                     p.TerrainShadowsLevel = 0;
-                    p.AnimatedWaterEffect = false;
                 }
                 break;
             case "defaults":
                 break;
             case "uoplus-max":
-                p.LightingSpeedMode = true;
+                p.RealtimeLights = true;
                 p.ShadowsEnabled = true;
                 p.ShadowsStatics = true;
                 p.AmbientParticleDensity = 100;
                 p.AmbientParticleCap = 512;
                 p.HdFilter = HdFilterMode.Smooth;
-                p.WaterStyle = "realistic";
                 foreach (UoPlusOptions.Feature f in UoPlusOptions.Features)
                 {
                     if (f.Available)
@@ -88,7 +85,6 @@ internal static class PerfProfilePreset
                 return "";
         }
 
-        GUO.Renderer.Water.WaterRender.Changed(world);
         string summary = Describe(p);
         GD.Print($"[GUO] perf probe: profile preset {name}: {summary}");
         return summary;
@@ -111,9 +107,9 @@ internal static class PerfProfilePreset
             }
         }
 
-        return $"lights {(p.LightingSpeedMode ? "speed" : "classic")}, water {p.WaterStyle}, hd {p.HdFilter}, enhanced HD {p.EnhancedHD}, "
+        return $"lights {(p.LightingSpeedMode ? "speed" : p.RealtimeLights ? "realtime" : "classic")}, hd {p.HdFilter}, enhanced HD {p.EnhancedHD}, "
                + $"shadows {(p.ShadowsEnabled ? "on" : "off")}, static shadows {p.ShadowsStatics}, terrain shadows {p.TerrainShadowsLevel}, "
-               + $"animated water {p.AnimatedWaterEffect}, ambient density {p.AmbientParticleDensity}, particle cap {p.AmbientParticleCap}, "
+               + $"ambient density {p.AmbientParticleDensity}, particle cap {p.AmbientParticleCap}, "
                + $"uo+ [{(on.Count == 0 ? "none" : string.Join("; ", on))}]";
     }
 }

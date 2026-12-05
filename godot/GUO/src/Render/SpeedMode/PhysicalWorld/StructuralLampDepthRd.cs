@@ -249,6 +249,12 @@ internal sealed class StructuralLampDepthRd : IDisposable
             if((packed&256)==0 || physical_lamp.domain.w<0.5 || offer!=int(physical_lamp.origin.z+0.5)
                 || any(isnan(position)) || any(isinf(position))) return -1;
             if(any(lessThan(position.xy,physical_lamp.bounds.xy)) || any(greaterThanEqual(position.xy,physical_lamp.bounds.zw))) return -1;
+            // PORT DEVIATION (GUO): the light's own local pool is never blocked
+            // by a structure above it. Under a doorframe/arch/bridge a caster
+            // above the lamp would otherwise mark the whole pool blocked and
+            // switch the carried light off until you step fully inside; the
+            // reach map already handles this local area.
+            if(length(position.xy-physical_lamp.lamp.xy)<2.0) return -1;
             vec3 p=position-physical_lamp.lamp.xyz; p.z*=0.12856487;
             vec3 a=abs(p);
             int face=a.x>=a.y && a.x>=a.z ? (p.x>=0.0 ? 0:1) : a.y>=a.z ? (p.y>=0.0 ? 2:3) : (p.z>=0.0 ? 4:5);

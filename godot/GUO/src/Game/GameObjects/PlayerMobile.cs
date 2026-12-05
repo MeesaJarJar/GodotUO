@@ -32,6 +32,13 @@ namespace GUO.Game.GameObjects
         }
 
         public Skill[] Skills { get; }
+
+        // PORT DEVIATION (GUO): local staff level for client-only UI. The
+        // shard does not send an access level today; GameScene sets this from
+        // the profile account name until a server source exists. 2 = GM.
+        public int AccessLevel { get; set; }
+        public bool IsGameMaster => AccessLevel >= 2;
+
         public override bool InWarMode { get; set; }
         public IReadOnlyDictionary<BuffIconType, BuffIcon> BuffIcons => _buffIcons;
 

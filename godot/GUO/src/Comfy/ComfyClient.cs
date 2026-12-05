@@ -135,7 +135,29 @@ namespace GUO.Comfy
             public byte[] Rgba;
             public int Width;
             public int Height;
+            // PORT DEVIATION (GUO): the opaque sprite rect inside the art
+            // entry. An art entry can carry transparent padding around the
+            // drawn sprite (a tall tree entry is mostly column); MoGe gets
+            // the visible rect and its PNG, not the padded entry.
+            // Invariants: 0 <= TightX, 0 <= TightY, TightWidth <= Width,
+            // TightHeight <= Height, TightX + TightWidth <= Width,
+            // TightY + TightHeight <= Height.
             public int TightWidth;
+            public int TightHeight;
+            public int TightX;
+            public int TightY;
+            public byte[] TightPng;
+            /// <summary>
+            /// Alpha of the tight crop (255 opaque, 0 transparent,
+            /// TightWidth x TightHeight row-major). The placement masks the
+            /// splat against this so gaussians never cover padding the art
+            /// leaves transparent.
+            /// </summary>
+            public byte[] TightAlpha;
+            /// <summary>Where the art came from: "art-file", "set" or
+            /// "override". Logged with the crop so a wrong size can be
+            /// traced to the source that supplied it.</summary>
+            public string Source = "art-file";
 
             /// <summary>
             /// Diffusion working copy: the art nearest-upscaled so its long
@@ -158,15 +180,16 @@ namespace GUO.Comfy
         public static ArtShot ExtractArtShot(ushort graphic, bool isLand)
         {
             uint index = isLand ? graphic : 0x4000u + graphic;
-            ArtInfo art = Client.Game.UO.FileManager.Arts.GetArt(index);
-            if (art.Width <= 0 || art.Height <= 0 || art.Pixels.Length < art.Width * art.Height)
+            ArtInfo art = Client.Game.UO.FileManager.Arts.GetArt(index, out string source);
+            int fullW = art.Width;
+            int fullH = art.Height;
+            if (fullW <= 0 || fullH <= 0 || art.Pixels.Length < fullW * fullH)
             {
                 return null;
             }
 
-            byte[] rgba = new byte[art.Width * art.Height * 4];
-            int x0 = art.Width, x1 = -1;
-            for (int i = 0; i < art.Width * art.Height; i++)
+            byte[] rgba = new byte[fullW * fullH * 4];
+            for (int i = 0; i < fullW * fullH; i++)
             {
                 uint pixel = art.Pixels[i];
                 int at = i * 4;
@@ -174,35 +197,72 @@ namespace GUO.Comfy
                 rgba[at + 1] = (byte)(pixel >> 8);
                 rgba[at + 2] = (byte)(pixel >> 16);
                 rgba[at + 3] = pixel == 0 ? (byte)0 : (byte)255;
-                if (pixel != 0)
-                {
-                    int x = i % art.Width;
-                    if (x < x0)
-                    {
-                        x0 = x;
-                    }
-
-                    if (x > x1)
-                    {
-                        x1 = x;
-                    }
-                }
             }
 
             using Godot.Image image = Godot.Image.CreateFromData(
-                art.Width, art.Height, false, Godot.Image.Format.Rgba8, rgba);
+                fullW, fullH, false, Godot.Image.Format.Rgba8, rgba);
+
+            // PORT DEVIATION (GUO): measure the crop on the very image that
+            // is saved below (and handed to MoGe), not by re-deriving
+            // x = i % Width ourselves. A source whose declared Width/Height
+            // disagrees with its pixel array (a packed/trimmed entry, a
+            // mismatched stride) used to walk the wrong stride and report a
+            // "tight" rect larger than the art. GetUsedRect() answers for the
+            // RGBA we built from those pixels, so the result is inside the
+            // image by construction; the explicit check below is the
+            // invariant gate, and a failure falls back to the whole art.
+            Godot.Rect2I used = image.GetUsedRect();
+            int x0 = used.Position.X;
+            int y0 = used.Position.Y;
+            int tightW = used.Size.X;
+            int tightH = used.Size.Y;
+            bool part = tightW > 0 && tightH > 0
+                && tightW <= fullW && tightH <= fullH
+                && x0 >= 0 && y0 >= 0
+                && x0 + tightW <= fullW && y0 + tightH <= fullH;
+            if (!part)
+            {
+                string bad = $"{x0},{y0} {tightW}x{tightH} in {fullW}x{fullH} ({source})";
+                Godot.GD.PushWarning($"[moge] 0x{graphic:X4}: bad art crop {bad}; using the whole art");
+                x0 = 0;
+                y0 = 0;
+                tightW = fullW;
+                tightH = fullH;
+            }
+
+            byte[] png = image.SavePngToBuffer();
+            byte[] tightPng = png;
+            if (tightW != fullW || tightH != fullH)
+            {
+                using Godot.Image sliced = image.GetRegion(
+                    new Godot.Rect2I(x0, y0, tightW, tightH));
+                tightPng = sliced.SavePngToBuffer();
+            }
+
+            // The placement's mask: the same crop's alpha, so a gaussian can
+            // be tested against the art without re-reading the sprite.
+            byte[] tightAlpha = new byte[tightW * tightH];
+            for (int y = 0; y < tightH; y++)
+            {
+                int srcRow = ((y0 + y) * fullW + x0) * 4 + 3;
+                int dstRow = y * tightW;
+                for (int x = 0; x < tightW; x++)
+                {
+                    tightAlpha[dstRow + x] = rgba[srcRow + x * 4];
+                }
+            }
 
             // Diffusion models collapse on postage-stamp inputs (a lamp is
             // tens of pixels; the VAE eats 8x, so denoise runs in a ~5x7
             // latent and decodes to mush). Work at an integer-upscaled copy
             // and shrink the result back on return.
-            int longest = Math.Max(art.Width, art.Height);
+            int longest = Math.Max(fullW, fullH);
             int scale = Math.Max(1, (WorkLongSide + longest - 1) / longest);
-            int workW = Math.Max(8, ((art.Width * scale + 7) / 8) * 8);
-            int workH = Math.Max(8, ((art.Height * scale + 7) / 8) * 8);
+            int workW = Math.Max(8, ((fullW * scale + 7) / 8) * 8);
+            int workH = Math.Max(8, ((fullH * scale + 7) / 8) * 8);
             byte[] workPng;
             using (Godot.Image work = Godot.Image.CreateFromData(
-                art.Width, art.Height, false, Godot.Image.Format.Rgba8, rgba))
+                fullW, fullH, false, Godot.Image.Format.Rgba8, rgba))
             {
                 work.Resize(workW, workH, Godot.Image.Interpolation.Nearest);
                 workPng = work.SavePngToBuffer();
@@ -210,11 +270,17 @@ namespace GUO.Comfy
 
             return new ArtShot
             {
-                Png = image.SavePngToBuffer(),
+                Png = png,
                 Rgba = rgba,
-                Width = art.Width,
-                Height = art.Height,
-                TightWidth = x1 >= x0 ? x1 - x0 + 1 : 0,
+                Width = fullW,
+                Height = fullH,
+                TightWidth = tightW,
+                TightHeight = tightH,
+                TightX = x0,
+                TightY = y0,
+                TightPng = tightPng,
+                TightAlpha = tightAlpha,
+                Source = source ?? "art-file",
                 WorkPng = workPng,
                 WorkWidth = workW,
                 WorkHeight = workH,

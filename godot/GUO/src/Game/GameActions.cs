@@ -358,8 +358,11 @@ namespace GUO.Game
                 Socket.Send_ASCIISpeechRequest(message, type, font, hue);
             }
 
-            // PORT DEVIATION (GUO): recorded NPC audio is handled on receipt, never by a synthesis
-            // request from normal player speech (L1 pack playback).
+            // PORT DEVIATION (GUO): the player's own lines speak in their voice
+            // after they go out. The trigger belongs here, not in MessageManager,
+            // which deliberately skips the player's own echo. Recorded pack audio
+            // still wins on receipt for mobiles; this covers self only.
+            GUO.IO.Audio.VoiceManager.SpeakOwn(message);
         }
 
 

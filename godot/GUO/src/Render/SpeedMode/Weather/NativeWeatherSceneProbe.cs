@@ -12,7 +12,6 @@ using GUO.Game;
 using GUO.Game.Scenes;
 using GUO.Network;
 using GUO.Renderer.DepthWorld;
-using GUO.Renderer.Water;
 
 namespace GUO.Renderer.SpeedMode.Weather;
 
@@ -181,7 +180,7 @@ public partial class NativeWeatherSceneProbe : Node
             _profile.LightingSpeedMode=true;_profile.ExperimentalWorldOverview=true;
             _profile.SpeedModeSunShadows=false;_profile.SpeedModeLampShadows=0;_profile.SpeedModeWindowLight=false;
             _profile.SpeedModeWeather=false;_profile.SpeedModeFog=false;_profile.SpeedModeMorningHaze=0;
-            _profile.SpeedModeReflections=false;_profile.WaterStyle="classic";_profile.WindStrength=0;
+            _profile.SpeedModeReflections=false;_profile.WindStrength=0;
             world.CreatePlayer(1);world.MapIndex=0;world.Player.Graphic=0x190;
             world.Player.Name="Disconnected weather fixture";world.Player.SetInWorldTile(1431,1691,20);
             _scene=new GameScene(world);_game.SetScene(_scene);
@@ -284,14 +283,7 @@ public partial class NativeWeatherSceneProbe : Node
                 int changed=Diff(before,after);Record(changed==0,"parent-off exact native return");
                 _rows.Add(new{test="parent-off-return",changedPixels=changed});
             }
-            _profile.LightingSpeedMode=true;_profile.WaterStyle="uo";WaterRender.Changed(world);await Warm(12);
-            // ADR-0044 water amendment (2026-11-22): styled water is drawn by the Depth World's water programs.
-            using(var styled=await Capture("styled-water-depth-world")) {
-                Record(OrderedWorldCapture.LastFrameOnPass&&OrderedWorldCapture.LastFrameWater&&WaterRender.IsStyled(_profile),
-                    "styled water admitted to the Depth World");
-                _rows.Add(new{test="styled-water-admitted",reason=OrderedWorldCapture.LastFallback,bound=Runtime?.Bound??false});
-            }
-            _profile.WaterStyle="classic";WaterRender.Changed(world);Packet(WeatherType.WT_RAIN,70);await Warm(12);Bound("classic-return");
+            _profile.LightingSpeedMode=true;Packet(WeatherType.WT_RAIN,70);await Warm(12);Bound("classic-return");
             var oldTarget=_targets.WorldRenderTarget;var oldRuntime=Runtime;
             DisplayServer.WindowSetSize(new Vector2I(960,640));await Frame();
             _scene.Camera.Bounds.Width=960;_scene.Camera.Bounds.Height=640;_profile.GameWindowSize=new GUO.Compat.Point(960,640);

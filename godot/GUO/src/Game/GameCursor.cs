@@ -473,7 +473,16 @@ namespace GUO.Game
                         (int)(artInfo.UV.Height * scale)
                     );
 
-                    sb.Draw(artInfo.Texture, rect, artInfo.UV, hue, 0f);
+                    Texture2D drawTex = artInfo.Texture;
+                    Rectangle drawUv = artInfo.UV;
+                    if (ItemHold.IsGumpTexture
+                        && Client.Game.UO.Gumps.TryGetSr(draggingGraphic, out Texture2D srTex, out Rectangle srUv, out _, out _))
+                    {
+                        drawTex = srTex;
+                        drawUv = srUv;
+                    }
+
+                    sb.Draw(drawTex, rect, drawUv, hue, 0f);
 
                     if (
                         ItemHold.Amount > 1
@@ -484,7 +493,7 @@ namespace GUO.Game
                         rect.X += 5;
                         rect.Y += 5;
 
-                        sb.Draw(artInfo.Texture, rect, artInfo.UV, hue, 0f);
+                        sb.Draw(drawTex, rect, drawUv, hue, 0f);
                     }
                 }
             }

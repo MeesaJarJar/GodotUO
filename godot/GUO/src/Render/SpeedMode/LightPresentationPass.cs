@@ -86,6 +86,8 @@ internal sealed class LightPresentationPassRd : IDisposable
             _sampler = _rd.SamplerCreate(sampler); Require(_sampler);
         }
         if (_target.IsValid && _size == size) return;
+        GUO.Renderer.Lights.LightFrameTrace.Note("speed present target",
+            $"create {size.X}x{size.Y} (was {_size.X}x{_size.Y})");
         FreeSet(); Free(ref _pipeline); Free(ref _framebuffer); Free(ref _target);
         using var format = new RDTextureFormat { Width = (uint)size.X, Height = (uint)size.Y, Depth = 1,
             ArrayLayers = 1, Mipmaps = 1, TextureType = RD.TextureType.Type2D, Format = RD.DataFormat.R16G16B16A16Sfloat,
@@ -106,6 +108,20 @@ internal sealed class LightPresentationPassRd : IDisposable
     private static void Require(Rid resource)
     {
         if (!resource.IsValid) throw new InvalidOperationException("Cannot allocate light presentation resources.");
+    }
+
+    /// <summary>
+    /// The published target is now owned by the caller's Texture2Drd wrapper;
+    /// forget it so Dispose()/EnsureResources cannot free the same RID again.
+    /// </summary>
+    internal void DetachTarget()
+    {
+        if (_rd == null) return;
+        FreeSet();
+        Free(ref _pipeline);
+        Free(ref _framebuffer);
+        _target = default;
+        _size = default;
     }
     private void Free(ref Rid resource)
     {

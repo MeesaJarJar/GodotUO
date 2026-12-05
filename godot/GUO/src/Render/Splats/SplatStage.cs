@@ -45,6 +45,48 @@ namespace GUO.Renderer
         /// Manifest entries without it ground exactly like before.
         /// </summary>
         public bool LockZ;
+
+        /// <summary>
+        /// Sub-tile float offset in tiles, applied at bake time (screen px =
+        /// (dx-dy)*22, (dx+dy)*22). MoGe uses this to nudge a replacement onto
+        /// its original art exactly.
+        /// </summary>
+        public float OffsetX;
+        public float OffsetY;
+
+        /// <summary>Client-generated placement: raw single LOD chain, not
+        /// saved to the staged manifest.</summary>
+        public bool RawOnly;
+
+        /// <summary>
+        /// User blob-size multiplier for MoGe gaussians (1 = exact). Fattens
+        /// each gaussian's radii in place (positions untouched) so sparse
+        /// clouds overlap and read solid without changing the cloud shape.
+        /// </summary>
+        public float SizeMult = 1f;
+
+        /// <summary>
+        /// Minimum gaussian alpha 0..1 (0 = no override). Lifts
+        /// see-through gaussians so the cloud reads solid.
+        /// </summary>
+        public float MinAlpha;
+
+        // PORT DEVIATION (GUO): MoGe debug outline. The art rect the model was
+        // fitted to, in the tight crop's pixels, plus the masked splat's
+        // 3-sigma extent inside it, so "art" and "splat silhouette" can be
+        // compared on screen instead of guessed from a pink blob.
+        public int ArtW, ArtH;
+        public int ArtFullW, ArtFullH, ArtCropX, ArtCropY;
+        public int ExtentX, ExtentY = -1, ExtentW, ExtentH;
+
+        /// <summary>Draw the two outlines for MoGe placements (Moge gump's
+        /// Outline checkbox).</summary>
+        public static bool ShowOutline;
+
+        /// <summary>MoGe debug tint: bake this placement's gaussians hot
+        /// pink (alpha untouched). Per placement, so a shared chain keeps
+        /// its colours for every other user.</summary>
+        public bool Pink;
     }
 
     /// <summary>
@@ -108,6 +150,11 @@ namespace GUO.Renderer
                     full.BoundsMax.X, full.BoundsMax.Y, full.BoundsMax.Z),
                 ["tool"] = "guo-client",
                 ["workflow"] = "MultisMaker1",
+                // PORT DEVIATION (GUO): keep the MoGe kind across a relog.
+                // Without it a saved MoGe placement reloads as an ordinary
+                // staged splat, so "Toggle Moge" and the pink pass no longer
+                // find it (a splat that survives master-off).
+                ["raw"] = p.RawOnly,
                 ["licence"] = "CC0-1.0",
                 ["note"] = "in-client generated splat from a static's artwork plus a prompt; no client art input",
                 ["placement"] = new System.Text.Json.Nodes.JsonObject
@@ -292,6 +339,21 @@ namespace GUO.Renderer
                     {
                         p.Scale = EstimateScale(p.Footprint, chain);
                     }
+                }
+
+                // PORT DEVIATION (GUO): a MoGe placement stays a MoGe placement
+                // after a relog. Older manifests wrote no flag; the MoGe gump
+                // saved its entries with the prompt "moge", so use that too.
+                if (splat.Value.TryGetProperty("raw", out JsonElement raw)
+                    && raw.ValueKind == JsonValueKind.True)
+                {
+                    p.RawOnly = true;
+                }
+                else if (splat.Value.TryGetProperty("prompt", out JsonElement prompt)
+                         && prompt.ValueKind == JsonValueKind.String
+                         && string.Equals(prompt.GetString(), "moge", StringComparison.Ordinal))
+                {
+                    p.RawOnly = true;
                 }
 
                 _byName[splat.Name] = (chain, p.Scale);

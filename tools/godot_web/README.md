@@ -9,12 +9,24 @@ build and not another: `docs/web/unblock-report.md`.
 | | |
 |---|---|
 | What | Godot 4.7.2-stable mono + raulsntos's draft PR godotengine/godot#106125 (Mono statically linked into the web template), built by ComplexRobot |
-| Release | https://github.com/ComplexRobot/godot-dotnet-web-export/releases/tag/4.7.2-stable (2026-08-18) |
+| Release | https://github.com/ComplexRobot/godot-dotnet-web-export/releases/tag/4.7.2-stable-0 (2026-08-18) |
 | Source | https://github.com/ComplexRobot/godot/tree/dotnet/mono-static-linking |
 | File | `Godot_v4.7.2-stable_mono_web_export_win64.zip`, 166,896,143 bytes |
 | SHA-256 | `7e54140fd3e84dfbf676bce56f6a792f1bc7734db36c67d860376b002f1a21d8` |
 | Engine banner | `Godot Engine v4.7.2.stable.mono.web_export.34ac8af4b`, Emscripten 6.0.5, multi-threaded, no GDExtension |
 | .NET | a private .NET SDK **9.0.318** (Microsoft's `dotnet-sdk-9.0.318-win-x64.zip`, SHA-512 checked against Microsoft's release metadata) with the `wasm-tools` workload (runtime 9.0.20) |
+
+**Take the build from `4.7.2-stable-0`, not `4.7.2-stable`.** On 2026-11-11
+the author republished the `4.7.2-stable` release with a **rebuilt engine
+(`d1cc83495`)** but with the **official** `GodotSharp.4.7.2.nupkg` in its
+`nuget/` folder, not the fork's own build. The two packages carry the same
+version but a different API: compiled against the official one, the game
+aborts at startup in the wasm runtime (`Aborted()`, or a silent null managed
+callback). `4.7.2-stable-0` (`34ac8af4b`) is self-consistent — its nuget
+folder's `GodotSharp.dll` is byte-identical to the one in `GodotSharp/Api/
+Release/`. Both are checked here: the `4.7.2-stable-0` zip's SHA-256 is the
+one pinned above; the November rebuild's is
+`607506c10bdb9f0c3ef92329799275688712991b90073a725a9877e203a242a6`.
 
 ## Layout
 
@@ -54,7 +66,7 @@ version number** as the official package, and so shadow it. Instead:
 ## Setting it up again
 
 ```
-gh release download 4.7.2-stable -R ComplexRobot/godot-dotnet-web-export -D tools\godot_web\_download
+gh release download 4.7.2-stable-0 -R ComplexRobot/godot-dotnet-web-export -D tools\godot_web\_download
 certutil -hashfile tools\godot_web\_download\Godot_v4.7.2-stable_mono_web_export_win64.zip SHA256
   (must print the SHA-256 above)
 unzip into tools\godot_web\; create an empty ._sc_ next to the .exe;
@@ -79,3 +91,13 @@ set PLAYWRIGHT_BROWSERS_PATH=tools\godot_web\browsers & python -m playwright ins
 
 The WebGL black screen reported for 4.7.1 on Chrome (issue #16 of the fork)
 did not show up.
+
+2026-11-22. The client itself exports with this engine (`--export-release`,
+91 MB pck, 56 MB wasm) and boots to the login gump in headless Edge. Two
+project settings are needed for that and are set for the web target in
+`GUO.csproj`: `OutputType=Exe` (a top-level `Program.cs` is only legal in an
+executable) and `PublishTrimmed=true` (the browser-wasm SDK does not trim by
+default, and an untrimmed build exhausts the wasm heap while the UI theme
+reads the gump atlases). Do not add `TrimmerRootAssembly` for
+`System.Private.CoreLib`/`System.Runtime`: it pins them untrimmed and gives
+back the same memory problem.

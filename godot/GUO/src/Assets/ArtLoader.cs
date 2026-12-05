@@ -32,6 +32,33 @@ namespace GUO.Assets
 
         private readonly Dictionary<int, string> _ourLand = new Dictionary<int, string>();
 
+        // PORT DEVIATION (GUO): offline pre-baked DLSS5 static-art PNG
+        // overrides, keyed by decimal graphic id (DLSS/Statics/<id>.png).
+        // Land tiles are never baked; loaded/drawn only, never inferred.
+        private readonly Dictionary<int, string> _dlssStatics = new();
+
+        // PORT DEVIATION (GUO): offline normal-map PNGs (Normals/Statics,
+        // Normals/Land), keyed by decimal graphic id, produced by
+        // tools/normalmap_bake. Scaffold seam only: the resolvers expose them;
+        // no shader consumes them yet (the speed-mode G-buffer has no art UV).
+        private readonly Dictionary<int, string> _normalStatics = new();
+        private readonly Dictionary<int, string> _normalLand = new();
+
+        /// <summary>Path of an offline pre-baked DLSS5 static PNG, if present.</summary>
+        public bool TryGetDlssPath(ushort graphic, out string path)
+            => _dlssStatics.TryGetValue((int)graphic, out path);
+
+        /// <summary>Path of an offline normal-map PNG, if present.</summary>
+        public bool TryGetNormalPath(bool isLand, ushort graphic, out string path)
+        {
+            var dict = isLand ? _normalLand : _normalStatics;
+            return dict.TryGetValue((int)graphic, out path);
+        }
+
+        /// <summary>PORT DEVIATION (GUO): static graphics with a baked normal,
+        /// for the staff Normals gump's overlay (no per-draw disk lookup).</summary>
+        internal IEnumerable<int> NormalStaticIds => _normalStatics.Keys;
+
         public ArtLoader(UOFileManager fileManager) : base(fileManager)
         {
         }
@@ -107,6 +134,9 @@ namespace GUO.Assets
         {
             _ourStatics.Clear();
             _ourLand.Clear();
+            _dlssStatics.Clear();
+            _normalStatics.Clear();
+            _normalLand.Clear();
 
             // Two folders and not one, keyed by the numbers a shard author actually types - the
             // item id a `new Item(0x2818)` uses, and the land tile id. The archive's own indexing
@@ -126,9 +156,45 @@ namespace GUO.Assets
             Gather(Path.Combine(FileManager.BasePath, "Art", "Land"),
                    _ourLand, MAX_LAND_DATA_INDEX_COUNT, false);
 
+            // PORT DEVIATION (GUO): offline pre-baked DLSS5 static PNGs, made by
+            // tools/dlss5_bake. Native size, alpha preserved, drawn 1:1 with
+            // nearest sampling; land is never baked. Never written to the install.
+            GatherPng(Path.Combine(over, "DLSS", "Statics"),
+                      _dlssStatics, MAX_STATIC_DATA_INDEX_COUNT - MAX_LAND_DATA_INDEX_COUNT);
+
+            // PORT DEVIATION (GUO): offline normal-map PNGs (Normals/Statics,
+            // Normals/Land), produced by tools/normalmap_bake. Native size,
+            // alpha preserved; consumed by the speed-mode lighting pass.
+            GatherPng(Path.Combine(over, "Normals", "Statics"),
+                      _normalStatics, MAX_STATIC_DATA_INDEX_COUNT - MAX_LAND_DATA_INDEX_COUNT);
+            GatherPng(Path.Combine(over, "Normals", "Land"),
+                      _normalLand, MAX_LAND_DATA_INDEX_COUNT);
+
             if (_ourStatics.Count > 0 || _ourLand.Count > 0)
             {
                 Log.Trace($"{_ourStatics.Count} static(s) and {_ourLand.Count} land tile(s) of our own");
+            }
+
+            if (_dlssStatics.Count > 0)
+            {
+                Log.Trace($"{_dlssStatics.Count} static(s) of DLSS bake");
+            }
+        }
+
+        private static void GatherPng(string folder, Dictionary<int, string> into, int limit)
+        {
+            if (!Directory.Exists(folder))
+            {
+                return;
+            }
+
+            foreach (string path in Directory.EnumerateFiles(folder, "*.png"))
+            {
+                if (int.TryParse(Path.GetFileNameWithoutExtension(path), out int id)
+                    && id >= 0 && id < limit)
+                {
+                    into[id] = path;
+                }
             }
         }
 
@@ -430,11 +496,24 @@ namespace GUO.Assets
             }
         }
 
-        public ArtInfo GetArt(uint idx)
+        public ArtInfo GetArt(uint idx) => GetArt(idx, out _);
+
+        /// <summary>
+        /// As <see cref="GetArt(uint)"/>, plus which source answered: "set"
+        /// (a mounted art set/container), "override" (GUO's own .art file) or
+        /// "art-file" (the install). Callers that report a size (the MoGe
+        /// panel) name it, so a wrong size points at the source that gave it.
+        /// </summary>
+        public ArtInfo GetArt(uint idx, out string source)
         {
             // PORT DEVIATION (GUO): mounted pack art follows the same atlas and picking path.
             if (FileManager.Content != null && FileManager.Content.TryImage(idx < 0x4000 ? "land" : "static", (int)(idx < 0x4000 ? idx : idx - 0x4000), out var packed))
+            {
+                source = "set";
+
                 return new ArtInfo { Pixels = packed.Data, Width = (short)packed.Width, Height = (short)packed.Height };
+            }
+
             var loadLand = idx < MAX_LAND_DATA_INDEX_COUNT;
 
             // Ours first, so a file corrects art the archive already has rather than only filling
@@ -451,6 +530,8 @@ namespace GUO.Assets
 
                     if (mine != null)
                     {
+                        source = "override";
+
                         return new ArtInfo { Pixels = mine, Width = 44, Height = 44 };
                     }
                 }
@@ -463,6 +544,8 @@ namespace GUO.Assets
 
                 if (mine != null)
                 {
+                    source = "override";
+
                     return new ArtInfo { Pixels = mine, Width = mw, Height = mh };
                 }
             }
@@ -472,6 +555,8 @@ namespace GUO.Assets
                 LoadLand(_file, in entry, out var width, out var height)
                 :
                 LoadArt(_file, in entry, out width, out height);
+
+            source = "art-file";
 
             return new ArtInfo()
             {

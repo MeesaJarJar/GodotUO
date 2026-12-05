@@ -8,6 +8,20 @@ struct Vertex { vec4 position_uv; vec4 packed_hue; vec4 normal; };
 struct Quad { Vertex corners[4]; vec4 aux; };
 layout(set = 0, binding = 0, std430) readonly buffer Quads { Quad quads[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Visible { uint visible[]; };
+// PORT DEVIATION (GUO): x = soft POM depth, y = displacement scale.
+layout(set = 0, binding = 3, std430) readonly buffer Parallax { vec4 parallax_params; };
+// PORT DEVIATION (GUO): Stage 1 displacement height, packed in the normal
+// page's alpha. Only the displaced variant samples these.
+layout(set = 1, binding = 6) uniform sampler2D normal_texture0;
+layout(set = 1, binding = 7) uniform sampler2D normal_texture1;
+layout(set = 1, binding = 8) uniform sampler2D normal_texture2;
+layout(set = 1, binding = 9) uniform sampler2D normal_texture3;
+// Art page (same UV as the normal page). A page whose height alpha is 0 uses
+// its luminance as the displacement height instead of doing nothing.
+layout(set = 1, binding = 0) uniform sampler2D art_texture0;
+layout(set = 1, binding = 1) uniform sampler2D art_texture1;
+layout(set = 1, binding = 2) uniform sampler2D art_texture2;
+layout(set = 1, binding = 3) uniform sampler2D art_texture3;
 layout(push_constant, std430) uniform Frame {
     vec4 row0;
     vec4 row1;
@@ -18,8 +32,83 @@ layout(location = 0) out vec2 uv;
 layout(location = 1) out vec4 packed_hue;
 layout(location = 2) out vec3 land_normal;
 layout(location = 3) flat out uint art_slot;
+// PORT DEVIATION (GUO): the sprite's own atlas rect (xy min, zw max), for
+// clamped parallax-shifted fetches in the colour fragment.
+layout(location = 4) flat out vec4 art_rect;
+
+float sample_height(uint slot, vec2 p) {
+    if (slot == 0u) return textureLod(normal_texture0, p, 0.0).a;
+    else if (slot == 1u) return textureLod(normal_texture1, p, 0.0).a;
+    else if (slot == 2u) return textureLod(normal_texture2, p, 0.0).a;
+    return textureLod(normal_texture3, p, 0.0).a;
+}
+
+// PORT DEVIATION (GUO): fallback height when the normal page has no alpha
+// field (legacy/flat page). The art's own luminance is a stable per-texel
+// proxy; unlike the old floor gradient it is not differentiated, so it has no
+// tile-edge sawtooth.
+float art_luma(uint slot, vec2 p) {
+    vec4 c;
+    if (slot == 0u) c = textureLod(art_texture0, p, 0.0);
+    else if (slot == 1u) c = textureLod(art_texture1, p, 0.0);
+    else if (slot == 2u) c = textureLod(art_texture2, p, 0.0);
+    else c = textureLod(art_texture3, p, 0.0);
+    return dot(c.rgb, vec3(0.299, 0.587, 0.114)) * c.a;
+}
 
 void main() {
+#ifdef DISPLACEMENT_STEPS
+    const int STEPS = DISPLACEMENT_STEPS;
+    const uint CELLS = uint(STEPS * STEPS);
+    uint gi = uint(gl_VertexIndex);
+    uint occurrence = gi / (6u * CELLS);
+    uint sub = gi % (6u * CELLS);
+    uint cell = sub / 6u;
+    uint tri = sub % 6u;
+    uint q = visible[pc.draw.x + occurrence];
+    vec4 aux = quads[q].aux;
+    if (int(aux.z) > int(pc.draw.w)) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        uv = vec2(0.0); packed_hue = vec4(0.0); land_normal = vec3(0.0, 0.0, 1.0);
+        art_slot = 0u; art_rect = vec4(0.0);
+        return;
+    }
+    const vec2 CELL[6] = vec2[](vec2(0.0, 0.0), vec2(0.0, 1.0), vec2(1.0, 1.0),
+                                vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(1.0, 0.0));
+    vec2 g = (vec2(float(int(cell) % STEPS), float(int(cell) / STEPS)) + CELL[tri])
+        / float(STEPS);
+    vec4 c0 = quads[q].corners[0].position_uv;
+    vec4 c1 = quads[q].corners[1].position_uv;
+    vec4 c2 = quads[q].corners[2].position_uv;
+    vec4 c3 = quads[q].corners[3].position_uv;
+    // Buffer order is TL, TR, BL, BR (the mesh/rect orders above).
+    vec2 pp = mix(mix(c0.xy, c1.xy, g.x), mix(c2.xy, c3.xy, g.x), g.y);
+    vec2 tuv = mix(mix(c0.zw, c1.zw, g.x), mix(c2.zw, c3.zw, g.x), g.y);
+    uint slot = uint(aux.y);
+    float h = sample_height(slot, tuv);
+    if (h <= 0.002) h = art_luma(slot, tuv);
+    const vec2 WALL_DIR = normalize(vec2(0.62, 0.38));
+    // Displace past the quad edge so the silhouette can grow. The light pass
+    // fills the fringe from the nearest surface class within a displacement
+    // margin (see light_fragment), so the new pixels are still lit.
+    pp += WALL_DIR * (h * parallax_params.y * 10.0);
+    // Integer world-screen position minus the integer camera offset: exact,
+    // the same value the canvas path computes before its view transform.
+    vec2 local = pp - vec2(float(int(pc.draw.y)), float(int(pc.draw.z)));
+    vec3 p = vec3(local, 1.0);
+    vec2 pixel = vec2(dot(pc.row0.xyz, p), dot(pc.row1.xyz, p));
+    float zn = (32768.0 - aux.x) / 65535.0;
+    float z = floor(zn * 16777215.0 + 0.5) / 16777216.0;
+    z += h * parallax_params.y * parallax_params.z;
+    gl_Position = vec4(pixel * (2.0 / pc.screen.xy) - 1.0, z, 1.0);
+    uv = tuv;
+    packed_hue = quads[q].corners[0].packed_hue;
+    land_normal = quads[q].corners[0].normal.xyz;
+    art_slot = slot;
+    art_rect = vec4(min(min(c0.zw, c1.zw), min(c2.zw, c3.zw)),
+                    max(max(c0.zw, c1.zw), max(c2.zw, c3.zw)));
+    return;
+#else
     uint occurrence = uint(gl_VertexIndex) / 6u;
     uint k = uint(gl_VertexIndex) % 6u;
     uint q = visible[pc.draw.x + occurrence];
@@ -28,12 +117,19 @@ void main() {
     if (int(aux.z) > int(pc.draw.w)) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         uv = vec2(0.0); packed_hue = vec4(0.0); land_normal = vec3(0.0, 0.0, 1.0); art_slot = 0u;
+        art_rect = vec4(0.0);
         return;
     }
     const uint mesh_order[6] = uint[](0u,1u,2u,1u,3u,2u);
     const uint rect_order[6] = uint[](0u,2u,3u,0u,3u,1u);
     uint corner = quads[q].corners[0].normal.w > 0.5 ? rect_order[k] : mesh_order[k];
     Vertex v = quads[q].corners[corner];
+    vec4 t0 = quads[q].corners[0].position_uv;
+    vec4 t1 = quads[q].corners[1].position_uv;
+    vec4 t2 = quads[q].corners[2].position_uv;
+    vec4 t3 = quads[q].corners[3].position_uv;
+    art_rect = vec4(min(min(t0.zw, t1.zw), min(t2.zw, t3.zw)),
+                    max(max(t0.zw, t1.zw), max(t2.zw, t3.zw)));
     // Integer world-screen position minus the integer camera offset: exact,
     // the same value the canvas path computes before its view transform.
     vec2 local = v.position_uv.xy - vec2(float(int(pc.draw.y)), float(int(pc.draw.z)));
@@ -46,4 +142,5 @@ void main() {
     packed_hue = v.packed_hue;
     land_normal = v.normal.xyz;
     art_slot = uint(aux.y);
+#endif
 }

@@ -127,7 +127,7 @@ public partial class NativeShadowOwnershipProbe : Node
             _profile.LightingSpeedMode = false; _profile.SpeedModeSunShadows = true; _profile.SpeedModeLampShadows = 0;
             _profile.SpeedModeSoften = 0; _profile.SpeedModeWindowLight = false; _profile.SpeedModeWeather = false;
             _profile.SpeedModeFog = false; _profile.SpeedModeMorningHaze = 0; _profile.SpeedModeReflections = false;
-            _profile.WaterStyle = "classic"; _profile.WindStrength = 0; _profile.DrawRoofs = false;
+            _profile.WindStrength = 0; _profile.DrawRoofs = false;
             _profile.ShadowsEnabled = true; _profile.ShadowsStatics = true;
             _profile.LocalLightingTestTime = false; _profile.LocalLightingTestAuto = false;
             world.CreatePlayer(1); world.MapIndex = 0; world.Player.Graphic = 0x190;

@@ -273,32 +273,52 @@ namespace GUO.Game.Managers
                 var topTargetY = height + centerY + 8 + 22 + offsetY;
 
                 ref readonly var newTargGumpInfo = ref Client.Game.UO.Gumps.GetGump(topGump);
-                if (newTargGumpInfo.Texture != null)
+                Texture2D ntTex = newTargGumpInfo.Texture;
+                Rectangle ntUv = newTargGumpInfo.UV;
+                if (Client.Game.UO.Gumps.TryGetSr(topGump, out Texture2D ntSr, out Rectangle ntSrUv, out _, out _))
+                {
+                    ntTex = ntSr;
+                    ntUv = ntSrUv;
+                }
+                if (ntTex != null)
                     batcher.Draw(
-                        newTargGumpInfo.Texture,
+                        ntTex,
                         new Vector2(targetX, y - topTargetY),
-                        newTargGumpInfo.UV,
+                        ntUv,
                         hueVecZero,
                         layerDepth
                     );
 
-                if (hueGumpInfo.Texture != null)
+                Texture2D hgTex = hueGumpInfo.Texture;
+                Rectangle hgUv = hueGumpInfo.UV;
+                if (Client.Game.UO.Gumps.TryGetSr(gumpHue, out Texture2D hgSr, out Rectangle hgSrUv, out _, out _))
+                {
+                    hgTex = hgSr;
+                    hgUv = hgSrUv;
+                }
+                if (hgTex != null)
                     batcher.Draw(
-                        hueGumpInfo.Texture,
+                        hgTex,
                         new Vector2(targetX, y - topTargetY),
-                        hueGumpInfo.UV,
+                        hgUv,
                         hueVecZero,
                         layerDepth
                     );
 
                 y += 7 + newTargGumpInfo.UV.Height / 2 - centerY;
 
-                newTargGumpInfo = ref Client.Game.UO.Gumps.GetGump(bottomGump);
-                if (newTargGumpInfo.Texture != null)
+                Texture2D btTex = newTargGumpInfo.Texture;
+                Rectangle btUv = newTargGumpInfo.UV;
+                if (Client.Game.UO.Gumps.TryGetSr(bottomGump, out Texture2D btSr, out Rectangle btSrUv, out _, out _))
+                {
+                    btTex = btSr;
+                    btUv = btSrUv;
+                }
+                if (btTex != null)
                     batcher.Draw(
-                        newTargGumpInfo.Texture,
+                        btTex,
                         new Vector2(targetX, y - 1 - newTargGumpInfo.UV.Height / 2f),
-                        newTargGumpInfo.UV,
+                        btUv,
                         hueVecZero,
                         layerDepth
                     );
@@ -307,10 +327,18 @@ namespace GUO.Game.Managers
 
             ref readonly var gumpInfo = ref Client.Game.UO.Gumps.GetGump(BACKGROUND_GRAPHIC);
 
+            Texture2D bgTex = gumpInfo.Texture;
+            Rectangle bgUv = gumpInfo.UV;
+            if (Client.Game.UO.Gumps.TryGetSr(BACKGROUND_GRAPHIC, out Texture2D bgSr, out Rectangle bgSrUv, out _, out _))
+            {
+                bgTex = bgSr;
+                bgUv = bgSrUv;
+            }
+
             batcher.Draw(
-                gumpInfo.Texture,
+                bgTex,
                 new Rectangle(x, y, gumpInfo.UV.Width * MULTIPLER, gumpInfo.UV.Height * MULTIPLER),
-                gumpInfo.UV,
+                bgUv,
                 hueVecNoto,
                 layerDepth
             );

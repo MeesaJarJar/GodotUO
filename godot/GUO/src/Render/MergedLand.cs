@@ -191,18 +191,22 @@ namespace GUO.Renderer
                 var uvs = new Vector2[v];
                 var colors = new Color[v];
                 var custom = new float[v * 4];
+                // Merged meshes carry material ids but no transition neighbours;
+                // 255 disables blending if the lab material is used as a safety.
+                var custom1 = new float[v * 4];
+                System.Array.Fill(custom1, 255f);
                 int w = 0;
                 foreach ((MeshLayer layer, int i) in sprites)
                 {
                     ref MeshQuad q = ref layer.Vertices[i];
 
                     // MeshLayer.WriteTriangles' winding: 0 1 2, 1 3 2.
-                    Put(points, uvs, colors, custom, w + 0, q.Position0, q.TextureCoordinate0, q.Hue0, q.Normal0);
-                    Put(points, uvs, colors, custom, w + 1, q.Position1, q.TextureCoordinate1, q.Hue1, q.Normal1);
-                    Put(points, uvs, colors, custom, w + 2, q.Position2, q.TextureCoordinate2, q.Hue2, q.Normal2);
-                    Put(points, uvs, colors, custom, w + 3, q.Position1, q.TextureCoordinate1, q.Hue1, q.Normal1);
-                    Put(points, uvs, colors, custom, w + 4, q.Position3, q.TextureCoordinate3, q.Hue3, q.Normal3);
-                    Put(points, uvs, colors, custom, w + 5, q.Position2, q.TextureCoordinate2, q.Hue2, q.Normal2);
+                    Put(points, uvs, colors, custom, w + 0, q.Position0, q.TextureCoordinate0, q.Hue0, q.Normal0, q.MaterialId);
+                    Put(points, uvs, colors, custom, w + 1, q.Position1, q.TextureCoordinate1, q.Hue1, q.Normal1, q.MaterialId);
+                    Put(points, uvs, colors, custom, w + 2, q.Position2, q.TextureCoordinate2, q.Hue2, q.Normal2, q.MaterialId);
+                    Put(points, uvs, colors, custom, w + 3, q.Position1, q.TextureCoordinate1, q.Hue1, q.Normal1, q.MaterialId);
+                    Put(points, uvs, colors, custom, w + 4, q.Position3, q.TextureCoordinate3, q.Hue3, q.Normal3, q.MaterialId);
+                    Put(points, uvs, colors, custom, w + 5, q.Position2, q.TextureCoordinate2, q.Hue2, q.Normal2, q.MaterialId);
                     w += 6;
                 }
 
@@ -215,8 +219,10 @@ namespace GUO.Renderer
                 arrays[(int)Mesh.ArrayType.TexUV] = uvs;
                 arrays[(int)Mesh.ArrayType.Color] = colors;
                 arrays[(int)Mesh.ArrayType.Custom0] = custom;
+                arrays[(int)Mesh.ArrayType.Custom1] = custom1;
                 mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays, null, null,
-                    (Mesh.ArrayFormat)((ulong)Mesh.ArrayCustomFormat.RgbaFloat << (int)Mesh.ArrayFormat.FormatCustom0Shift));
+                    (Mesh.ArrayFormat)(((ulong)Mesh.ArrayCustomFormat.RgbaFloat << (int)Mesh.ArrayFormat.FormatCustom0Shift)
+                        | ((ulong)Mesh.ArrayCustomFormat.RgbaFloat << (int)Mesh.ArrayFormat.FormatCustom1Shift)));
             }
         }
 
@@ -300,7 +306,7 @@ namespace GUO.Renderer
         }
 
         internal static void Put(Vector2[] p, Vector2[] uv, Color[] c, float[] custom, int at, Vector2 position, Vector2 texture,
-                                Vector3 hue, Vector3 normal, int layer = 0)
+                                Vector3 hue, Vector3 normal, float customW = 0f)
         {
             p[at] = position;
             uv[at] = texture;
@@ -308,7 +314,7 @@ namespace GUO.Renderer
             custom[at * 4 + 0] = normal.X;
             custom[at * 4 + 1] = normal.Y;
             custom[at * 4 + 2] = normal.Z;
-            custom[at * 4 + 3] = layer;
+            custom[at * 4 + 3] = customW;
         }
     }
 }

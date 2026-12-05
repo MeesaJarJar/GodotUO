@@ -65,7 +65,23 @@ internal sealed class OrderedWorldRecords
         _expired.Clear();
     }
 
+    // PORT DEVIATION (GUO): timed scopes -- RecordsFind / Quad are reported by
+    // GUO_PERF_RUNTIME_ATTRIBUTION=1 (RenderProbe) via RuntimeTimings.
     internal Record Find(MeshLayer layer, int index, bool isStatic,
+        int offsetX = 0, int offsetY = 0, int width = 0, int height = 0)
+    {
+        long at = GUO.Utility.RuntimeTimings.Now();
+        try
+        {
+            return FindInner(layer, index, isStatic, offsetX, offsetY, width, height);
+        }
+        finally
+        {
+            GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.RecordsFind, at);
+        }
+    }
+
+    private Record FindInner(MeshLayer layer, int index, bool isStatic,
         int offsetX = 0, int offsetY = 0, int width = 0, int height = 0)
     {
         if (!_records.TryGetValue(new Key(layer, index, isStatic), out Record record)) return null;

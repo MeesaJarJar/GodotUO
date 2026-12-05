@@ -21,7 +21,7 @@ internal sealed class SpeedShadowInputs
     internal readonly WallShadowGrid Grid = new();
     internal readonly ShadowLamp[] Lamps = new ShadowLamp[RealtimeLightEffects.FrameLightCap];
     internal readonly List<Stamp> Sun = new(1024);
-    internal readonly List<Stamp>[] Mobile = new List<Stamp>[10];
+    internal readonly List<Stamp>[] Mobile = new List<Stamp>[128];
     internal readonly List<WindowLightPatch> Windows = new(64);
     internal readonly List<WindowRayPatch> Rays=new(WindowRayPatch.Limit);
     private WindowRayPassRd _rays;
@@ -31,6 +31,8 @@ internal sealed class SpeedShadowInputs
     internal int LampCount, Requested;
     internal N3 Viewer;
     internal bool SunEnabled;
+    // PORT DEVIATION (GUO): sun god-ray shape controls from the profile.
+    internal float ShaftStrength=1f, ShaftLength=1f, ShaftDecay=1f;
     internal PhysicalWorldSnapshot PhysicalWorld;
     internal PhysicalSunProjection PhysicalSun;
     internal StructuralSunDepthRd StructuralSun { get; private set; }
@@ -41,7 +43,7 @@ internal sealed class SpeedShadowInputs
     internal PhysicalShelterPassRd Shelter { get; private set; }
     private LampShadowFrame _polar;
     private ProjectedShadowMaskRd _sun;
-    private readonly ProjectedShadowMaskRd[] _mobile = new ProjectedShadowMaskRd[10];
+    private readonly ProjectedShadowMaskRd[] _mobile = new ProjectedShadowMaskRd[128];
     private WindowLightPassRd _windows;
 
     internal readonly record struct Stamp(Texture2D Texture,Vector2 A,Vector2 B,Vector2 C,
@@ -121,7 +123,8 @@ internal sealed class SpeedShadowInputs
     {
         if(_rayGate.Consume(_generation,origin,size)) {
             _rays??=new WindowRayPassRd();
-            if(!_rays.Draw(rd,framebuffer,surface,_rayMask,new N2(origin.X,origin.Y),size.X,size.Y,CollectionsMarshal.AsSpan(Rays)))
+            if(!_rays.Draw(rd,framebuffer,surface,_rayMask,new N2(origin.X,origin.Y),size.X,size.Y,
+                    CollectionsMarshal.AsSpan(Rays),ShaftStrength,ShaftLength,ShaftDecay))
                 // Core discards the entire light transaction and restores classic
                 // lighting; a partial optional draw must never be published.
                 throw new InvalidOperationException("Window receiver shafts failed: "+_rays.Failure);

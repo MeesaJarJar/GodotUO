@@ -58,8 +58,6 @@ Every key resolves as: **environment variable → `config.local.bat` →
 | `UO_LOG_LEVEL` | `DEBUG` \| `INFO` \| `WARN` \| `ERROR` |
 | `GUO_WEATHER_PROOF` | Optional PNG destination for the synthetic Labs weather surface probe; empty disables capture. Debug Labs only |
 | `GUO_WEATHER_PROOF_DIR` | Optional capture folder for the explicit `-uopweather proof` scratch-client test; empty disables the test. Debug Labs only; use an external evidence folder |
-| `GUO_LABS_PAGING` | Page manifest (§49) for L4 map paging; empty keeps paging off. Debug Labs only; keep the pack outside the checkout |
-| `GUO_LABS_PAGING_RESIDENT` | Most pages kept indexed at once, 1–5; empty means 3. Debug Labs only |
 | `UO_EVIDENCE_DIR` | Where `tools/evidence_archive` keeps gate evidence copied out of worktrees; default the main checkout's `build/director_evidence`. Never inside a linked worktree |
 | `UO_LAYOUT_CDDA_DIR` | Read-only local CDDA source folder for layout `scan` and `engine-bake`; blank by default |
 | `UO_LAYOUT_ZOMBOID_DIR` | Read-only local Project Zomboid installation for `zomboid-scan`, `zomboid-resolve` and `hybrid`; blank by default |
@@ -283,19 +281,6 @@ and every static. A block not in the project is the install's.
 The block file mirrors the client's own block layout (`MapBlock`: a header
 and 64 cells of id and z; `StaticsBlock`: id, x, y, z, hue), so a project
 converts to `mapdif`/`stadif` or patched `map`/`statics` files without loss.
-**`.block-transaction.json`** is a temporary rollback journal. Each entry
-holds a facet, block coordinates and the prior file text (null if the block
-came from the install). World saves the journal before replacing any block
-in a stroke, and removes it after every replacement succeeds. Reloading or
-reopening the project restores the prior files if a journal remains. Keep this scratch
-file with the project until recovery completes.
-
-World's Undo and Redo keep up to 200 edit batches in the current editor
-session. History replays only if every affected block still matches the
-expected content; a conflict leaves the project and history unchanged. Block
-history is unavailable while connected to Live: the existing bridge accepts
-unconditional whole-block replacements.
-
 **`pins.json`** (the Pins map layer): `{"format": 1, "pins": [{"name", "facet", "x", "y", "z", "note"}]}`,
 written whole on every change; the editor's own, never exported to a shard.
 
@@ -1438,14 +1423,6 @@ Legacy clients should stop before migration; after migration all writers must us
 
 ## 22. The AI dock's endpoints (`ai_endpoints.json`)
 
-The optional editor AI setup window uses `guo/ai/setup_completed` in Godot
-Editor Settings as an onboarding marker. It stores no credentials or provider
-entitlements. Completion requires a live ready ACP session and an explicit
-Finish action; readiness alone does not prove inference. The dock keeps a
-reopen action after completion. The window and ACP sign-in share `AiFeatures`
-and its cancellation lifetime. See [AI setup](editor/ai_setup.md) for supported
-subscription routes, API-billing boundaries and the Google Antigravity migration.
-
 Written by the editor's AI dock (ADR-0028) to `%APPDATA%/GUO/ai_endpoints.json` (`~/.config/guo/` elsewhere),
 never to a project or `.godot`. A JSON array of `{ "Name", "Url", "Model", "AllowClientArt", "Key" }` for the OpenAI-compatible
 endpoints the user added. `AllowClientArt` (default false) is the per-endpoint leave to send client art (asset
@@ -1536,12 +1513,10 @@ playlist in round-robin while the player stands inside (music replaces the
 base music, sfx beds over the base sounds), fading out on exit.
 NPC voices resolve per mobile from `voices.json` rules (serials, names or
 bodies, first match wins), else an automatic stable pick from the enrolled
-bank (serial hash, so relogs keep mappings), else
-the `default` voice. The `-voice` gump retains manual legacy profile targeting, assignment and defaults;
-these mappings are separate from typed recorded-pack playback. Runtime synthesis,
-Design/Test actions and the Python launcher were retired under ADR-0051;
+bank (serial hash, so relogs keep voices) with a per-NPC clone seed, else
+the `default` voice. The `-voice` gump targets, tests, assigns and designs;
 `-audiozones` (`-musiczone` still works, `-sfxzone` starts on SFX) places
-rects with prepared track playlists the scene cycles, and shows the zone
+rects with generated track playlists the scene cycles, and shows the zone
 outline in the world on demand.
 Each entry's `scale` is screen px per model unit (footprint tiles × 11;
 reference default 22 covers one 44px tile for a 2-unit model), `yaw`
@@ -1549,10 +1524,14 @@ defaults to 180°; the batcher projects with the reference oblique map
 (`SplatBatcher`, numeric parity vs `JarJar.Render` checked per gaussian).
 In game, `-splat` opens the placer gump: pick a staged model, target a
 tile, tune scale/yaw live, Place it, Save writes the manifest back. The
-manual tools consume prepared models. Generation controls and the generation-only
-`-repaint` command were removed from the client under ADR-0050; ComfyUI
-transport is compiled only for the editor and workflow resources are excluded
-from exports. Existing override art remains readable. Replace All writes a graphic-to-splat skin rule (theme entries carry
+same gump grows replacements: target a static, type a prompt, Generate
+sends its artwork through the frozen MultisMaker1 template on the local
+ComfyUI and swaps the result into the world (Restore brings the original
+back). `-repaint` (the JarJarGM clone) denoises artwork instead: prompt,
+seed, denoise slider and a silhouette mask toggle, applied live as .art
+files under the override folder (GUO_ART_OVERRIDE, else
+%APPDATA%/GUO/overrides), rescanned and re-atlased without touching the
+install; Revert deletes the file. Replace All writes a graphic-to-splat skin rule (theme entries carry
 `splat`, read by `ThemeManager.StaticSplat`) into `splat-skins.theme.json`
 beside the stage, reloaded on boot; the scene hides every matching static
 and skins it per tile, restoring each when its rule lifts.
@@ -1596,7 +1575,7 @@ mined data (`mined/...`, `Data/map-mining/...`, `client/ClassicUO/Data/...`) res
 | `preset` | `{id, name, description, seed}` of the preset the values come from (default `felucca-stage18`) |
 | `presets`, `default_preset` | Preset ids in `tools/mapgen/MapGen/presets` (file name without `.preset.json`) |
 | `sizes` | `[width, height]` pairs to offer: 256–2048 squares and the client's facet sizes |
-| `passes[]` | In pipeline order: `index`, `name` (also the preset key), `category`, `reads` and `writes` (IR field names), `enabled` (with the preset applied), `default_enabled`, `heavy` (switched off by `--fast`), `file_side_effects` (always off from GUO), `tunables[]` |
+| `passes[]` | In pipeline order: `index`, `name` (also the preset key), `category`, `enabled` (with the preset applied), `default_enabled`, `heavy` (switched off by `--fast`), `file_side_effects` (always off from GUO), `tunables[]` |
 | `tunables[]` | `key` (the parameter name), `label`, `tooltip`, `type` (`int`, `double`, `bool`, `string`, `enum`, `other`), `editable` (false for `other` and read-only), `value` (with the preset), `default` (the pass's own), `min`/`max` when the pass declares a range, `options` for an enum, `tile_set` (`land`/`static`) for tile-id lists |
 | `tables[]` | The transition tables `run --brushes` can name: `id` (`guo`, `guo-core`, `dragon`), `label`, `description`, `available` (false for `dragon` until `prepare --dragon` has run). `guo` is the default and uses the user's measured weights when `prepare --measure` wrote them; `guo-core` is the committed table alone. The editor's MapGen tab offers these plus a table file of the user's own |
 | `warnings` | Preset problems (unknown pass or key) |
@@ -1615,16 +1594,13 @@ Options:
 - `--client-data DIR`;
 - `--brushes T`, the transition table: `guo` (default: the user's resolved table when `prepare --measure`
   wrote one, else the committed table), `guo-core` (the committed table only), `dragon` (the user's
-  Dragon import) or a file. An explicit non-default table must load.
+  Dragon import) or a file.
 
 `--out` must be new or empty, and outside `UO_CLIENT_DATA`.
 
-Lines: `{"event":"start", preset, seed, width, height, passes, enabled, out}`, then
-`{"event":"pass_started", index, count, name}` for each enabled pass before it runs and
-`{"event":"pass", index, count, name, enabled, ms, preview, notes[], warnings[]}` after each pass.
-`preview` is the PNG's path relative to `--out`, or null. A `{"event":"phase", name}` line announces
-final file writes. Completion emits `{"event":"done", hash, elapsed_ms, step_preview_ms, out, stats, warnings, radar_colours}`.
-`run.json` records `step_preview_ms` separately from total elapsed time.
+Lines: `{"event":"start", preset, seed, width, height, passes, enabled, out}`, then per pass
+`{"event":"pass", index, count, name, enabled, ms, preview, notes[], warnings[]}` (`preview` is the
+PNG's path relative to `--out`, or null), then `{"event":"done", hash, elapsed_ms, out, stats, warnings}`.
 
 Folder:
 
@@ -1636,19 +1612,11 @@ Folder:
 | `biome.png`, `height.png` | Biome classes; heights (grey above 0, blue below) |
 | `steps/NN-pass-name.png` | With `--step-previews`: the map after each enabled pass (radar once land ids exist, biome or height before) |
 | `map.bin` | Analyzer dump: int32 width, int32 height; per cell, row-major, uint16 land id, int8 z, uint8 biome; int32 count; per static uint16 x, uint16 y, int8 z, uint16 id |
-| `draft/input.terrain.png`, `draft/input.altitude.png` | For `run --painted-draft NAME.terrain.png`, byte copies of the selected terrain and sibling altitude PNGs. Their dimensions supply the run size. Export verifies both fingerprints before regeneration. |
 | `pois.json` | `"schema": "guo.mapgen.pois/1"`, `width`, `height`, `pois[]`: `id`, `kind` (`ControlPoint`, `DungeonEntrance`, `Ruin`, `Town`, `Camp`, `Shrine`), `x`, `y`, `z`, `tag` (`fixed-site` for a Town Sites `Sites` entry), `footprint` (`[x1, y1, x2, y2]`, inclusive map cells; towns only, else null), `gates` (`[[x, y], ...]` N, S, W, E edge midpoints where roads end; towns only). What a tool placing content on the map reads (`tools/mapgen_districts`) |
 
-The Map Validator's `BiomeProfile` sets which land-biome mix the `BiomeDistribution` check expects: `felucca` (the default: grass 5–85%, forest ≤ 70%, desert ≤ 60%, mountain ≤ 40%, no biome over 92%), `desert` (desert ≥ 50%, grass ≤ 10%, forest ≤ 5%, mountain ≤ 40%), `ice` (snow ≥ 30%, grass and forest ≤ 10%, mountain ≤ 40%) or `none` (histogram only). Out-of-band shares are warnings; one biome over the cap is an error; an unknown name is an error. The other checks do not depend on the profile. Optional validator report paths must resolve inside the MapGen data folder and outside the client install.
+The Map Validator's `BiomeProfile` sets which land-biome mix the `BiomeDistribution` check expects: `felucca` (the default: grass 5–85%, forest ≤ 70%, desert ≤ 60%, mountain ≤ 40%, no biome over 92%), `desert` (desert ≥ 50%, grass ≤ 10%, forest ≤ 5%, mountain ≤ 40%), `ice` (snow ≥ 30%, grass and forest ≤ 10%, mountain ≤ 40%) or `none` (histogram only). Out-of-band shares are warnings; one biome over the cap is an error; an unknown name is an error. The other checks do not depend on the profile.
 
 Town sites and district pads: **Town Sites** `Sites` places fixed footprints `x,y,w,h[,z];...` first (z omitted = the footprint's median ground Z; entries off the scope or touching water are skipped with a warning), and `BuildableBiomesCsv` replaces the random finder's biome set (empty = Grassland, Forest, DenseForest, Savanna, Beach). **Town Roads** `FlattenTarget` (`centre`, the default, or `poi` = the site's Z), `FlattenSkirt` (blend tiles, default 3) and `PaintStreets` (off = a bare flattened pad). Both passes are opt-in; their defaults generate what they did before.
-
-Painted runs add `painted_draft` to the manifest with `terrain_name`, `width`, `height`, `min_z`,
-`max_z`, `terrain_sha256` and `altitude_sha256`. The top-level `palette_sha256` fingerprints the
-ordered effective swatches and their tile pools. Export checks it on replay. The `draft_warnings` array is empty for fully
-matched colours. Otherwise the `unmatched_terrain` warning records the pixel count, first
-`[x,y]`, first RGB as `#RRGGBB`, severity and inclusive `[minX,minY,maxX,maxY]` bounds.
-Coordinates are local to the input image. The optional draft fields preserve older run manifests.
 
 Towns on generated maps (`tools/mapgen_districts`): `build` picks flat lots on dry ground from a first
 run's `map.bin` (on the 8x8 block grid, default 88x88), re-runs with them as fixed z0 `Sites`, streets off,
@@ -1698,14 +1666,10 @@ transition table give the same hash; a user's resolved table (`prepare --measure
 
 `export` regenerates the run from `preset.json`, `seed`, `width` and `height`. It refuses when the hash
 differs from `run.json`'s. It then writes `export/map/map{N}.mul`, `staidx{N}.mul` and `statics{N}.mul`
-(legacy MUL, facet `N`, default 0). It checks the file structure, reads every land cell and static
-back, and publishes the export directory after verification and any requested World project write.
-An interrupted process can leave uniquely named `.export-mapgen-*` or World staging folders.
+(legacy MUL, facet `N`, default 0). Finally it reads every cell and static back.
 `export/export-verify.json` holds `ok`, `land_cells_checked`, `land_mismatches`, `statics_expected`,
 `statics_found`, `static_mismatches`, `hash`, `facet`, `width`, `height`, `land_tiles_written`,
-`statics_written`, `files` and `sha256` (one byte digest keyed by each relative file path).
-The map hash identifies the generated land and static operations. The three byte digests identify
-the exact files that passed read-back. `phase` events report file writes and read-back. The final line is
+`statics_written` and `files`. The final line is
 `{"event":"done", ok, hash, export, verify, world_project, world}`. Exit 1 when `ok` is false.
 
 With `--world-project DIR`, a verified export is also written as a world project (§9) in `DIR`, which
@@ -1765,14 +1729,6 @@ masks with a tile (of 255), the distinct tile ids, the bridge material and wheth
 tile. No table's rows are printed.
 
 ### Transition table (`tools/mapgen/MapGen/presets/transitions.guo.json`)
-
-The MapGen custom table picker also reads the JSON dictionary stored as the
-`land_brushes` value in a CentrED# 0.7.0.4 profile. Each material has `Tiles`
-and a `To` dictionary keyed by destination material. Each edge records a numeric
-`TileID` and clockwise eight-neighbour `Direction` byte, starting at north.
-Use material names recognized by the generator. Supply only the dictionary in
-a JSON file. A whole CentrED# profile also contains unrelated connection settings.
-Legacy Dragon dictionaries use `Transitions` in place of `To`.
 
 GUO's own land transition table, `"format": "guo.mapgen.transitions/1"`, and the generator's default
 (Land Transitions, road edges, mountain trails). It holds what GUO authors; the per-user tile variants
@@ -1964,11 +1920,10 @@ no reply). `tools/guo_mcp/run.py` is the stdio bridge: it sends the token, then 
 | Tool | Arguments | Result |
 |---|---|---|
 | `guo_ui` | none | text content holding JSON: `scene`, `headless`, `width`, `height`, `classicScale`, `truncated`, `controls[]` of `{system: "classic"\|"godot", type, name?, x, y, width, height, enabled?, focused, text}` (viewport pixels, at most 2000, editable field values omitted) |
-| `guo_input` | `kind` `motion\|button\|click\|key\|text` (`click`: press and release at `x`,`y`, `clicks` 1..2 times, all in one frame, so a double-click is one whatever the frame rate); `x`,`y`; `button` `Left\|Right\|Middle\|WheelUp\|WheelDown`; `key` (Godot key name); `pressed`; `text` (at most 1024 characters); `shift`,`ctrl`,`alt` | text content; `isError` on bad arguments |
+| `guo_input` | `kind` `motion\|button\|key\|text`; `x`,`y`; `button` `Left\|Right\|Middle\|WheelUp\|WheelDown`; `key` (Godot key name); `pressed`; `text` (at most 1024 characters); `shift`,`ctrl`,`alt` | text content; `isError` on bad arguments |
 | `guo_wait` | `frames` 1..600 | text content after that many process frames |
 | `guo_screenshot` | none | `image/png` content (base64); `isError` when headless |
-| `guo_state` | none | JSON text: `frame` (process frame index; with `--write-movie` it is the movie frame), `scene`, `width`, `height`, `player` (`map`,`x`,`y`,`z`, `serial`, `warMode`, `hits`, `hitsMax`, `equipped` (worn item serials, without hair, beard and backpack), `backpack` (serials directly in the backpack); null before the world), `combat` (`lastAttack`, the serial last attacked), `hover` (the serial of the entity under the pointer, 0 for none), `pointer` (the classic control under the pointer: `type`, `serial`; null for none), `mobiles` (the 32 nearest other mobiles within 18 tiles: `serial`, `name`, `x`,`y`,`z`, `distance`, `hits`, `hitsMax`, `notoriety`, `dead`, `screen` `{x,y}`: where its feet are drawn, viewport pixels), `journal` (the text of the last 20 journal lines, no speaker names). Editor builds also include read-only `water` diagnostics, below. |
-| `guo_net_drop` | none | text; shuts the sending side of the game connection's TCP socket, so the shard closes the connection and the client meets the end of the stream on its own read path, as when a shard drops it; `isError` when there is no connection. For the new-player gate's dropped-connection link |
+| `guo_state` | none | JSON text: `frame` (process frame index; with `--write-movie` it is the movie frame), `scene`, `width`, `height`, `player` (`map`,`x`,`y`,`z`, or null before the world). Editor builds also include read-only `water` diagnostics, below. |
 | `guo_quit` | none | text, then the client quits after two frames (finalises a MovieWriter file); the connection closes |
 | `guo_overlay` | `text` (caption, at most 300 characters), `step` (its label, e.g. `3/18`), `control` `{x,y,width,height,label?}` (an outline, viewport pixels), `clear`, `hide` (draw nothing; Space and Esc still count); none of them only reads | JSON text `{skip, abort}`: Space and Esc pressed since the last call (reading clears them). Draws the human driver's caption card and outline on a canvas layer above the game; the card's step label is a Godot `Label` named `HumanOverlayStep`, visible in `guo_ui`. Space does not count while a text field has focus |
 
@@ -1987,8 +1942,6 @@ Exported clients omit this authoring-only block.
 
 No shell, script, file or packet tools exist. Synthetic keys and buttons still held when the last controller
 disconnects are released.
-
-**Stock ClassicUO (`tools/cuo_automation`, `CuoMcpHost.cs`).** The out-of-tree ClassicUO build carries a test-only server with the same transport, handshake, environment variables and token rules, compiled in by `tools/render_dump/inject.targets` and never into GUO or an export. It serves `guo_state`, `guo_wait`, `guo_input`, `guo_screenshot`, `guo_ui` and `guo_quit` with the argument schemas above; `guo_overlay` and `guo_net_drop` are not served, nor `guo_input` kind `click`. Differences: `frame` counts game loop frames; `width`/`height` and every `guo_ui` bound are back buffer pixels; `guo_ui` lists `system: "classic"` controls only, without `name`; `guo_state` has no `audio` block; `guo_screenshot` is the back buffer. Input is delivered to ClassicUO's own handlers from the game loop, so the window needs no focus. See `tools/cuo_automation/README.md`.
 
 ## 30. Workspace, server profiles and client profiles (ADR-0032)
 
@@ -2155,8 +2108,8 @@ Zomboid B42 headers/packs use supported `LOTH`/`LOTP` versions 0/1 with little
 endian integers, line strings, 8×8 chunks, 32×32 chunk cells, authored room
 rectangles and building room references. Tile-definition files use `tdef` version
 1. Edge properties become a recorded 2:1 cell-grid adaptation; source art is
-never decoded or copied. Unsupported older chunk sizes, cross-cell buildings
-without the explicit neighboring-cell opt-in below, missing property metadata and incomplete stair triplets block conversion. PZ
+never decoded or copied. Unsupported older chunk sizes, cross-cell buildings,
+missing property metadata and incomplete stair triplets block conversion. PZ
 B/M/T stairs link north/west upper exits; original upper holes are retained, and
 the native flight records any necessary landing fill. Unmapped
 detail tiles remain explicitly counted. A flat UO roof derived from the authored
@@ -2172,66 +2125,6 @@ Every candidate still passes native stair and parcel checks.
 Gameplay reports require arrivals without jump tags and placement acknowledgments;
 negative wall targets must fail to arrive. Source gameplay extras remain retained
 without claiming conversion into server mechanics.
-
-### Proposed source-object furnishing extension (ADR-0052)
-
-The proposed `furnishing_contract: "pz-source-objects/1"` is additive to
-semantic-layout/1. It is not emitted by the released converter yet. Per-level
-`furnishing_groups` is the authoritative object inventory when present; per-cell
-furniture fields only support legacy room-label inference. Every group has:
-
-- `id`: unique deterministic source object identity within its level.
-- `source_id`: readable source group identity; no source artwork.
-- `role`: an existing furnishing role or `unresolved`.
-- `status`: `resolved` or `unresolved`, with `diagnostics` explaining the latter.
-- `tiles`: source observations, each with tile ID, cell-local `at:[x,y,z]`,
-  tileset, group name, optional `sprite_grid:[x,y]`, and classification evidence.
-- `intended_cells`: exact target projection before structural trimming.
-- `cells`: surviving native semantic floor cells; an empty result is a blocker,
-  not an omitted object. Multiple groups may overlap and must remain distinct.
-
-The native consumer validates unique IDs and source/target references, consumes
-whole objects, and preserves strict fit/circulation/door-clearance diagnostics.
-Unresolved objects cannot certify a native build. Detail-only observations remain
-explicit source coverage, never guessed fixtures. Hashing includes the extension
-when present, while old layouts keep their previous hash. Old consumers do not
-support this extension; producer and native consumer must be upgraded together.
-Converter identity must bind every helper used to classify/assemble source objects.
-
-The PZ binary definition order is: `newtiledefinitions.tiles`,
-`tiledefinitions_erosion.tiles`, `tiledefinitions_overlays.tiles`,
-`tiledefinitions_b42chunkcaching.tiles`, `tiledefinitions_noiseworks.patch.tiles`,
-`jumbo_trees.tiles`, `jumbo_trees_big.tiles`. Prefer `media/tile_definitions` if
-present, otherwise `media`; do not mix directory layouts. Non-patch definitions
-replace records wholesale. Patch definitions merge properties into existing keys;
-new patch keys retain the existing loader behavior. Record exact source hashes.
-
-### Proposed bounded PZ source windows (ADR-0055)
-
-The isolated converter offers `zomboid-resolve --neighbor-cells`; default calls
-still refuse source boundaries. A crossing window is at most256 source squares
-per axis and four source cells. All required headers and packs must exist and
-pass their own decoders. Each cell uses its own tile dictionary. Primary-header
-room rectangles remain authoritative; neighboring rooms are never merged.
-Single-cell output stays unchanged, including when the flag is supplied.
-
-Cross-cell provenance declares `source_window_contract: "pz-cell-window/1"`,
-`source_window_bounds:[x0,y0,x1,y1]` (half-open primary-cell-relative bounds), and
-`source_cells`, sorted by cell coordinates. Each entry contains `cell:[cx,cy]`,
-`header`, `header_sha256`, `pack`, and `pack_sha256`. Include every intersected
-cell, including the primary; legacy primary identity/hash fields must agree.
-All entries participate in the existing provenance/snapshot/profile identities.
-Consumers verify the complete set and every filename/hash against the extraction
-manifest; duplicate, omitted, extra, mismatched or unsupported entries fail.
-
-Authored rectangles and object observation `at` stay continuous in the primary
-cell's frame. Cross-cell observations additionally carry `source_cell:[cx,cy]`
-and local `source_at:[x,y,z]`. Cell `source`/`lineage` instead uses actual source
-`cell` and cell-local `at`, adding primary-relative `frame_at:[x,y,z]` and
-`room_header` to identify the primary authored-room namespace. These additive
-fields distinguish tile provenance from room ownership. Native coordinates,
-wall-edge orientation, stacks and the source-object inventory contract remain
-unchanged. No source artwork or binaries are distributed.
 
 ## 33. GUO editor MCP (`tools/editor_mcp`, editor addon `Automation/`)
 
@@ -2339,11 +2232,7 @@ adds it.
 | `ui.click` | `control` (a control selector, below), `button` (`Left` default, `Right`, `Middle`), `clicks` (integer >= 1, default 1), `within_s` (seconds to wait for the control, default 5) | game MCP `guo_ui` + `guo_input` (section 29) | 3 |
 | `ui.fill` | `control`, `text`, `clear` (integer >= 0: BackSpace presses first, default 0), `within_s` (as `ui.click`) | game MCP | 3 |
 | `ui.key` | `key` (a Godot key name), `shift`, `ctrl`, `alt` (booleans, default false) | game MCP `guo_input` | 3 |
-| `ui.hold` | `key`, `seconds` (default 1), `shift`, `ctrl`, `alt`: the key goes down, stays down for that long and comes up, also when the step fails | game MCP `guo_input` | 3 |
-| `ui.drag` | `from`, `to` (control selectors), `button` (default Left), `steps` (pointer moves between them, default 8), `within_s`, `from_offset` / `to_offset` (`{x, y}` classic pixels from the control's centre, scaled by `classicScale`): press on the first, move, release on the second | game MCP `guo_input` | 3 |
 | `chat` | `text` (e.g. `[go 1434 1697`) | game MCP `guo_input` text | 3 |
-| `world.click` | `mobile` (`{name \| contains}`: the nearest mobile in `guo_state.mobiles` so named), `clicks` (1 or 2; at war a double-click is an attack), `within_s` (default 10) | game MCP `guo_state` then `guo_input`: the pointer starts at the mobile's `screen` point and moves up its body until `guo_state.hover` is that mobile, then clicks there; fails if it never is | 5 |
-| `net.drop` | none | game MCP `guo_net_drop`: the game connection is shut as a network loss would end it; the client must notice by itself | 5 |
 | `renderdump` | `name` (letters, digits, `_`, `-`) | a `client` run with this step in its scenario starts the client with `GUO_RENDER_DUMP_DIR=<run>/render_dump`; the step says `renderdump NAME` in game and waits for `render_dump/NAME/guo.json` within the step timeout; its `log` event carries the dump's `bytes`, `tiles` and `objects` | 4 |
 | `render_diff` | `name` | `tools/render_diff` on the run's `guo.json` and the reference `cuo.json` in `build/render_dump/NAME/` (or in `GUO_RENDER_REF_DIR/NAME/`, environment, then config.local.bat, then config.bat); writes `diff.md` into the run folder; fails on any map, field or drawn mismatch (the event carries the counts and the first mismatch lines), and on a missing dump or reference, naming the path looked for | 4 |
 | `scene_set` | `path`, `property`, `value` | editor MCP `scene_set_property` | later |
@@ -2361,17 +2250,11 @@ Expectations. A condition the runner does not know fails the step ("unknown expe
 | `ui.text` | `{control, equals \| contains}` | the selected control's text equals `equals`, or contains `contains` | 3 |
 | `ui.count` | `{control, equals \| at_least}` | the number of matching controls equals `equals`, or is at least `at_least` | 3 |
 | `world.position` | `{x, y, z?, map?, tolerance?}` | the player is within `tolerance` tiles (default 0) of each given axis, and on `map` when given | 3 |
-| `world.moved` | `{at_least?}` | the player is at least `at_least` tiles (default 1; the larger of the x and y distance) from where it stood when the step began | 3 |
-| `world.equipped`, `world.backpack` | `{delta?, has?, lacks?}` | against `guo_state.player.equipped` (worn item serials) or `.backpack` (serials directly in the backpack): the count changed by `delta` since the step began, and the serial `has` is (or `lacks` is not) in it; a serial is a number, decimal text or `0x` hex | 5 |
-| `world.mobile` | `{name \| contains, within?, hurt?}` | a mobile so named is within `within` tiles (default 18) and, with `hurt`, has fewer hits than its maximum | 5 |
-| `player` | object | it is a subset of `guo_state.player` (e.g. `{"warMode": true}`) | 5 |
-| `combat.attacking` | `{name \| contains}` | `guo_state.combat.lastAttack` is a nearby mobile so named | 5 |
-| `journal.contains` | string | one of the last 20 journal lines (`guo_state.journal`) contains the text; the event records only whether it did | 5 |
 | `scene` | string | the client's current scene (game MCP state `scene`) equals it | 3 |
 | `log.contains` | string | the program's log (`client.log`) contains the text | 3 |
 | `render_diff` | `{max_drawn_diff}` | the last `render_diff` found at most that many differing draws | 4 |
 
-**Control selector.** Where a table says *control selector*, the value is a non-empty string (matches a control whose type, name or text equals it) or an object with only these keys, all of which must match: `type`, `name`, `text`, `contains` (a substring of the text), `system` (`classic` or `godot`), `gump` (a classic control's top-level gump type, e.g. `OptionsGump`), `button_id` (a classic `Button`'s `ButtonID`), `serial` (the game object a classic control shows, such as an item in a container or on a paperdoll; a number, decimal text or `0x` hex) and `index` (integer >= 0: which of several matches, in `guo_ui` order, default 0). The `guo_ui` order changes when a gump comes to the front, so a classic button is best named by `gump` and `button_id` rather than a bare `index`; a failed client step writes the snapshot it saw to `ui/<step>.json` in the run folder. `ui.click` and `ui.fill` accept the same selector in `control`; `ui.text` reads the text of the match at `index`. `ui.drag` sets the variable `$dragged` to the serial of the control it picked up, so a later step can name the same item; expectations are substituted after the step's action, so the same step may name it too.
+**Control selector.** Where a table says *control selector*, the value is a non-empty string (matches a control whose type, name or text equals it) or an object with only these keys, all of which must match: `type`, `name`, `text`, `contains` (a substring of the text), `system` (`classic` or `godot`) and `index` (integer >= 0: which of several matches, in `guo_ui` order, default 0). `ui.click` and `ui.fill` accept the same selector in `control`; `ui.text` reads the text of the match at `index`.
 
 **Variables.** `$name` or `${name}` in any string of `do` or `expect` is replaced before the step runs: from
 `--var name=value`, else from the environment variable `GUO_SCENARIO_<NAME>` (credentials live there or in
@@ -2564,7 +2447,7 @@ Relative paths resolve against the root of the git work tree holding the profile
 | `service` | object | `user` (default `muo-<id>`; a system user with no login shell), `memory_max` (systemd `MemoryMax`, e.g. `6G`; omitted = no limit), `restart` (`on-failure`, the default, or `always`), `exec_start_pre` (a command as an argument array, run as the service user before every start; a non-zero exit stops the start. `{data_dir}` is replaced by the client data path, `{dist}` by the server folder `/srv/muo/<id>/dist`, `{src}` by the checkout `/srv/muo/<id>/src`) |
 | `client_version` | string | the UO client version the shard expects (dotted, e.g. `7.0.107.76`), written to ModernUO's `clientData.clientVersion`; omitted = ModernUO detects it |
 | `data_manifest` | object | `file` (a JSON manifest of the client data files the shard needs, committed beside the profile), `verify` (`size` or `sha256`); the file is `{"files": {"<path under the client data>": {"size": n, "sha256": "<hex>"}}}`; `deploy` and every start refuse a client data folder that does not match |
-| `host_packages` | array of strings | extra apt packages `bootstrap` installs, beyond the tool's own (.NET SDK, git, zstd, libisal2). Each a Debian package name, `^[a-z0-9][a-z0-9+.-]*$`, so no entry can reach apt as an option |
+| `host_packages` | array of strings | extra apt packages `bootstrap` installs, beyond the tool's own (.NET SDK, git, zstd, libdeflate). Each a Debian package name, `^[a-z0-9][a-z0-9+.-]*$`, so no entry can reach apt as an option |
 | `backup` | object | `root` (absolute POSIX folder on the host, default `/var/backups/muo/<id>`), `include` (folders under the server folder to snapshot, default `["Saves"]`), `keep` (snapshots kept, default 14), `on_calendar` (systemd `OnCalendar` for a backup timer; omitted = no timer) |
 | `seed` | string | the snapshot `reset` restores (snapshots are named `<yyyymmdd_hhmmss>` or `--name`); omitted = `reset` refuses |
 | `host_keys` | object | other names for the host-local keys, when a profile needs them: `client_data` (default `MUO_CLIENT_DATA`), `admin_user` (`MUO_ADMIN_USER`), `admin_password` (`MUO_ADMIN_PASSWORD`) |
@@ -3061,44 +2944,81 @@ thread with distance attenuation (full to 2 tiles, silent past 20).
 `VoiceManager.Status` reports the pipeline state for probes;
 `--voice`/`--say`/`--voice-fake`/`--hear-secs` drive it in walk-to runs.
 
-## 45. Realtime lights (`Profile.RealtimeLights`, ADR-0039; drawing path retired)
+Synthesised lines are cached as raw 22050 Hz mono PCM under
+`<GUO_VOICES>/audio`, keyed by voice, deterministic seed, the profile's write
+stamp and the exact text, so an NPC repeating a line replays instantly instead
+of queueing ComfyUI again. The cache holds at most 512 lines / 64 MB, oldest
+evicted; a re-designed voice changes the stamp and misses the old entries.
+Lines spoken with a random seed (the gump's Test) are never cached.
 
-**Retired 2026-11-14 (owner decision, ADR-0039 amendment).** The old CPU
-tile-grid light field renderer is gone: the per-frame field and geometry
-rebuild, the software shadow mask, the soften and bounce passes, the light
-target it drew into, its Options entry (**Classic realtime lights (CPU)**),
-the `GUO_LIGHTS_BUDGET` / `GUO_LIGHTS_DUMP` debug output and the
-`[realtime-lights]` log line. Lighting speed mode (ADR-0048) is the realtime
-lighting; the Compatibility renderer and the canvas path use classic lighting.
+An NPC with no rule and no default voice is **auto-cast** the first time it
+speaks: `VoiceManager.AutoDesign` derives male/female from the paired humanoid
+body graphics (human, elf, gargoyle and their ghosts) and queues the same
+design job the gump's Design button uses. One request per NPC per ten minutes,
+so a design dropped by the queue cap retries later. Non-humanoid bodies are
+left silent until cast by hand; the triggering line itself is not voiced.
+Automatic speech only uses serial/name rules and an explicitly chosen default
+(`GUO_DEFAULT_VOICE` or voices.json `"default"`), never the implicit
+"first enrolled voice" fallback, or every uncounted NPC would share one voice.
 
-Profile field `RealtimeLights` (bool, JSON `RealtimeLights`) is **retired**: it
-stays in the profile class only so old saved profiles load and re-save
-unchanged. Nothing reads it; the Options panels no longer show it; it never
-enables spell lights (`GuoEffectPolicy.SpellLightsEligible` is speed mode
-only). The `uoplus-max` perf preset now turns lighting speed mode on in its
-place.
+The player's own lines are voiced from `GameActions.Say` (fire-and-forget,
+`[`-commands skipped) in the profile named `player` when one is enrolled, else
+`GUO_VOICE` / the default voice. Body rules are ignored for automatic speech:
+the human bodies (400/401) in a body rule would otherwise make other players
+talk in an NPC's voice.
 
-Still live and shared with speed mode (ADR-0048), described below: the tile
-grid of ground, blockers, wall lines and cover that the visibility rays walk
-(`RealtimeLightField`, built by `GameScene.SpeedModeGrid`); the light offers
-(`RealtimeLightField.Source`) collected by `AddLight`; the reach rays; wall
-faces; the ambient ramp; the light profile file; and spell-effect lights. The
-grid is built over the visible chunks plus an 8-tile margin (side capped at
-192): per cell the ground Z (`Land.AverageZ`), the light blockers on it, and
-whether a `Roof` static covers it. A blocker is tiledata `Wall`, or
-`Impassable` with `Height >= 8`; never `Door` or `Window`. A wall whose art
-reads as a wall plane (`WallFaces`, below) is a **line** on its tile: along X
-at world `y + offset`, or along Y at `x + offset`; any other blocker fills its
-tile. Ambient is `RealtimeLightField.AmbientFor(IsometricLight.IsometricLevel)`:
-white at level 0, warm through the middle, blue-grey at night, luminance
-normalized to the classic grey (weights 0.2126, 0.7152, 0.0722). A source's
-tile radius is `round(light.mul width / 44)` (2..8), its tint the classic
-light-shader palette or the hue's table entry 16 (an untinted light is warm
-RGB (1, 0.72, 0.38)). A source's visibility rays run from its point to each
-sample centre, blocked by a wall line they cross or by a whole-tile blocker on
-a tile that is neither the source's nor the sample's (only blockers above
-source Z + 3 count). The source point is its tile's centre, or, when the tile
-has a wall line, 0.3 tiles in front of that line on the +Y / +X side.
+Playback volume is the distance curve times the `VoiceVolume` option
+(Options → GUO → Content, "Voice volume (%)", 0–100): full through 4 tiles,
+then a squared falloff that reaches silence at 24 (`VoiceManager.VolumeFor`).
+The same curve and slider apply to recorded pack voices. `-voices` (or
+`-voicemon`) opens a live monitor listing the last 24 lines with time, speaker,
+voice, distance, volume, and whether the audio was a cache hit or a fresh
+synthesis, plus the live queue counts.
+
+## 45. Realtime lights (`Profile.RealtimeLights`, ADR-0039)
+
+An L1 client option, default off, in Options > Video on both interfaces.
+Profile field `RealtimeLights` (bool). The only other input is the optional
+light profile file below; the existing **Light level** override
+(`UseCustomLightLevel`, `LightLevel`, `LightLevelType`) is the override slider
+for the shard's light level.
+
+On, the scene builds a tile grid over the visible chunks plus an 8-tile
+margin (side capped at 192): per cell the ground Z (`Land.AverageZ`), the
+light blockers on it, and whether a `Roof` static covers it. The grid is
+rebuilt only when the loaded chunk mesh content (`Land`/`Statics`
+`ContentStamp`) or its bounds change, or a 750 ms forced refresh fires for
+dynamic statics (doors, dropped items); walking mobiles do not rebuild it. A blocker is
+tiledata `Wall`, or `Impassable` with `Height >= 8`; never `Door` or `Window`.
+A wall whose art reads as a wall plane (`WallFaces`, below) is a **line** on
+its tile: along X at world `y + offset`, or along Y at `x + offset` (a corner
+piece is both); any other blocker fills its tile. Each keeps the top Z of the
+tallest on the tile.
+Ambient is `RealtimeLightField.AmbientFor(IsometricLight.IsometricLevel)`:
+white at level 0, warm through the middle, blue-grey at night. The ramp's
+luminance is normalized to the classic grey (weights 0.2126, 0.7152, 0.0722),
+so equal night levels retain equal ambient brightness. Roofed cells take 55 % of daylight ambient, scaling to
+100 % at night. Each accepted light offer (`AddLight`) adds a source at its
+tile with radius `round(light.mul width / 44)` tiles (2..8) and the
+classic light tint (the light-shader palette, or the hue's table entry 16;
+an untinted light is warm RGB (1, 0.72, 0.38)), at an energy of 2.2. The field is sampled
+`F` times per tile side (`F = 4`; 2 when the grid has more than 192 x 192
+cells). A source's reach is a visibility map of `((2(r+1)+1) F)^2` samples:
+a ray from the source point to each sample's centre is blocked by a wall line
+it crosses, or by a whole-tile blocker on a tile that is neither the source's
+nor the sample's (only blockers above source Z + 3 count). The source point is
+its tile's centre, or, when the tile has a wall line, 0.3 tiles in front of
+that line on the +Y / +X side (a lamp hangs on the face the camera sees). Then
+a 3x3 box blur over the samples, never above the sample's own hard value (the
+soft edge falls on the lit side; nothing leaks through a wall), times the
+falloff at the sample's distance, times 0.35 where the ground is more than
+20 Z from the source. Reaches are cached by (x, y, z, r) while the blocker
+grid's FNV-1a hash is unchanged. Distance falloff is evaluated each frame at
+the sprite's interpolated position: tile offsets are `(Offset.X + Offset.Y)/44`
+and `(Offset.Y - Offset.X)/44`. Moving pools therefore advance between tile
+completions without recomputing cached visibility. The sum has no ceiling: a sample brighter
+than white is scaled by its brightest channel when read, keeping its hue. A
+tile's value (the dump, `Cell`) is the mean of its samples.
 
 **Wall faces** (`WallFaces`, cached per graphic). The art's silhouette bottom,
 per column, in tile-box pixels (diamond top (22, 0), right (44, 22), bottom
@@ -3110,11 +3030,79 @@ better; a fit with mean residual over 2.5 px, or under 6 columns, is no wall.
 The line is `offset = (k + 22) / 44` (along X) or `(k - 22) / 44` (along Y),
 clamped to 0..1.
 
-Scenario `client.realtime.lights` (`--realtime-lights-probe`,
-`RealtimeLightsProbe.tscn`) now checks only that shared core headless (retired
-field still loads, ambient ramp, blocker rule, falloff, wall classification,
-wall-lamp standoff, profile file and curves, spell-effect light table) and
-prints `[Realtime lights] PASS`.
+The field is drawn into a GUO-owned target the size of the classic light
+target. The land and static quads are built in world-anchored pixels and
+retained; a camera move only updates the canvas item's view transform
+(`view * (world - offset)`, the world draw's own composition), and they are
+rebuilt only on a structural change (a new/missing target, a changed chunk-mesh
+content stamp, the 750 ms dynamic-static refresh, or a zoom/size change). The
+retained set is every land tile as its iso quad (stretched corners from
+`YOffsets`), then every standing static (`Height >= 4`, wall, roof or foliage;
+not above `_maxZ`, not a hidden roof) and every flat ground static that passes
+those same allowed/Z/roof/cover/target-bounds filters, each as its own art
+sprite masked by its alpha. Light reach is not a geometry filter; the field
+shader decides the light per pixel. Each pixel reads the field from a texture
+of the samples (RGBA8, `F` texels per tile, each channel `sqrt(v / 8)`, linear filtering):
+a vertex colour carries its world point (R, G: texture coordinate; B: height
+above its base, `(px + 256) / 1024`; A = 1). Land corners are their world
+corners. A wall, window or door with faces is one quad per face, each column
+reading the field 0.3 tiles in front of the face's line at that point, so the
+face takes its own side's light with the ground's falloff; flat ground statics
+sample at their base plane so a cave or interior floor is lit by its own tile;
+other statics read across their tile's middle. Height counts from the face's
+base plus 4 px per Z the static stands above the ground; the light fades to the
+roof ambient by `smoothstep(0, 120, h)`. Roofs, cover pieces (at or above the
+tile's cover Z) and statics above every light on their tile are flat roof
+ambient (A = 0; RGB scales the roof-ambient uniform, white = full).
+`RenderTargets.LightOverride` carries the
+texture; `RenderTargets.Draw` blends it with the classic darkness blend in
+place of the light target. The option off never builds the target.
+
+**GPU field (ADR-0039 amendment, 2026-11-27).** On a desktop with a global
+RenderingDevice (Forward+/Mobile), `RealtimeLightField.Prepare` keeps the CPU
+half (ambient, roof share, source metadata and cached reach maps) and
+`RealtimeLightFieldGpu` computes the fine sum and RGBA8 encode in one compute
+dispatch at `RenderingServer.FramePreDraw`, before the target is rasterised.
+The same-frame output has the same size, north-row-first orientation, linear
+field filtering and `sqrt(v / 8)` channels, so the target's `c * c * 8`
+decode and the look are unchanged. Inputs are a 64-byte frame record
+(ambient RGB, roof share, origin/grid/fine sizes, source count, reach stride,
+roof cells), a 64-byte record per source (tile X/Y/Z, radius, raw offsets,
+resolved wall-lamp origin, colour, energy, reach side, curve id, custom-curve
+offset/length), a per-tile roof `uint` buffer, the reach maps as floats in one
+storage buffer whose stride is this frame's largest reach side (no fixed
+`MaxRadius` stride), and a float buffer of custom curves. A reach map is
+uploaded only when its globally unique revision changes. A..E and custom
+curves use the exact `RealtimeLightProfiles.Evaluate` expressions; the encode
+reproduces the CPU table's 1/8192 step and rounding. An idle frame (no input
+change) submits and dispatches nothing. Fallback is automatic and exact: no
+RenderingDevice (Compatibility, headless), RGBA8 storage/sampling
+unsupported, shader/buffer failure, or a reach pack over 64 MB runs the
+current CPU `Compute` + `FillTexture` path. A failure is logged once; the
+next frame rebinds the CPU texture and the target never samples an
+uninitialised or freed texture. Web and mobile always use the CPU path.
+`GUO_LIGHTS_FIELD=cpu` is a diagnostic A/B override, not a profile field or
+Options entry. On the GPU path `GUO_LIGHTS_BUDGET=1` reports `field` as the
+CPU prep plus bind, `upload` as the game-thread pack/copy, and `gpu` as the
+render-thread compute-list dispatch cost of the last submitted frame (GPU
+time is not observable); walking measured `field` 0.16 ms against 4.5 ms
+before. `Cell`/`FineAt`/dumps rebuild the CPU sum lazily from the prepared
+maps, so the pixel-to-world readout is unchanged.
+
+Log line every 5 s at trace level: `[realtime-lights] grid=WxH lights=N
+computed=N cached=N quads=N sprites=N roofs=N above=N darkQuads=N faces=N fine=F`. Scenario `client.realtime.lights`
+(`--realtime-lights-probe`, `RealtimeLightsProbe.tscn`) checks the contract
+headless and prints `[Realtime lights] PASS`. Its GPU fixture uses a local
+RenderingDevice to compare the compute field against the CPU RGBA8 field on a
+walled, two-curve, sub-tile-offset fixture (max channel difference 0 in the
+recorded run), requires the null-device call to fail closed to the CPU path,
+and checks the gump `Cell` readout after a GPU-only prepare. Without a local
+device it skips the comparison and still checks the fallback. A pointer-light
+fixture runs a hundred frames of a cursor moving one sub-tile per frame with
+the hover pick rebuilt on only one frame in three (the render list is cached
+between gathers): the cursor source must stay present every frame after the
+first accept, with its fixed id and no energy dip, and must only be released
+after three fresh pick misses.
 
 **Light profile file** (`RealtimeLightProfiles`). Read once, on the first
 light offer, from the path in `GUO_LIGHT_PROFILES`, else
@@ -3122,7 +3110,7 @@ light offer, from the path in `GUO_LIGHT_PROFILES`, else
 default, which overrides nothing (the behaviour above). A file that does not
 parse is logged once as a warning (`light profiles not used (...)`) and the
 built-in default is used; one bad entry rejects the whole file. Only the
-speed-mode light offers read it; the classic light path never does.
+Realtime lights path reads it; the classic light path never does.
 
 ```json
 {
@@ -3148,8 +3136,7 @@ speed-mode light offers read it; the classic light path never does.
   item over light id over default, field by field; a field no level sets keeps
   the offer's value.
 - `curve`: the falloff over `t = distance / radius`, each 1 at the source and
-  0 at the radius: **A** linear `1 - t`; **B** smoothstep (the default until
-  2026-11-21; an offer with no profile curve now uses **C**);
+  0 at the radius: **A** linear `1 - t`; **B** smoothstep (the default above);
   **C** windowed inverse square `(1 - t²)² / (1 + 8t²)`, a hot core;
   **D** quadratic `1 - t²`, broad; **E** a plateau to `t = 0.6`, then a
   smoothstep edge. Or the name of a `curves` entry: 2 or more samples
@@ -3163,13 +3150,13 @@ returns a handle (0 for a zero duration); `Remove(handle)`, `Clear()`. Each
 live light joins the frame's sources after the light offers, through the same
 blockers and roofs. Duration is capped at 60 s; with `fadeOut` the energy falls
 linearly to 0 over the last 30 % of it. At most 64 live; a full table drops the
-oldest. Time is `Time.Ticks`. With speed mode off nothing reads them and they
+oldest. Time is `Time.Ticks`. With the option off nothing reads them and they
 expire on their own.
 
 **UO+ spell lighting** (non-parity, `Profile.SpellLighting`, JSON `spell_lighting`,
 default `false`). Both Video Options interfaces open the shared UO+ panel
-(section 47); its spell checkbox needs lighting speed mode (the retired Realtime
-lights option no longer counts). Density controls the spell-only budget up to 16 bursts.
+(section 47); its spell checkbox is independent of Realtime lights, which must
+also be enabled. Density controls the spell-only budget up to 16 bursts.
 No change to classic effect
 sprites, packets, hue lookup or sampling. Cast bursts are stationary at the
 resolved source tile when the effect is created; projectile impacts use the
@@ -3206,7 +3193,78 @@ arrival seam is invoked synthetically; this is headless field evidence, not an
 in-world visual review. The smoke launchers include this probe. No external
 dependency or separate doctor is required beyond the normal Godot .NET setup.
 
-The `GUO_LIGHTS_BUDGET` and `GUO_LIGHTS_DUMP` debug outputs were removed with the drawing path.
+**Debug output**, off unless its environment variable is set:
+
+- `GUO_LIGHTS_BUDGET=1`: per frame, at trace level and on stdout,
+  `[realtime-lights-budget] frame=N lights=N temp=N computed=N grid=Xms
+  field=Xms geometry=Xms view=Xms total=Xms` (grid: blocker grid build;
+  field: field sum and the field texture upload; geometry: a retained-geometry
+  rebuild, i.e. the land/static walk and its one submission; view: the
+  per-frame canvas transform), and every 60 frames
+  `[realtime-lights-budget] summary frames=60 lights avg=.. max=.. grid avg=..
+  field avg=.. geometry avg=.. view avg=.. total avg=..ms max=..ms`.
+- `GUO_LIGHTS_SWAPS=1`: log `[lights] texture swapped N times in N frames
+  (sources=.. geometry=.. origin=..)` once per window when the presented light
+  texture changes identity more than once in three frames. Diagnostic only; off
+  by default. A still frame keeps one texture; repeated swaps mean a structural
+  rebuild or an RD light-target replacement every frame.
+- `GUO_LIGHTS_TRACE=0` disables the durable light trace (on by default on
+  desktop; web/mobile default off; `=1` forces it on). It writes to the client
+  log only when something changes, plus one line per second:
+  `[lighttrace] owner <old>(0x..) -> <new>(0x..) blend=.. lit=..` when the
+  presented light's owner or texture changes (owner: None/Canvas/Speed/Other);
+  `[lighttrace] sources N -> M added=[x,y,z,rR] removed=[..]` (or `replaced`)
+  when the light set changes; `[lighttrace] ambient L/D -> L/D`;
+  `[lighttrace] camera zoom=.. offset=..`; `[lighttrace] sky strength=.. stamps=..`;
+  `[lighttrace] shadows structural=N polar=N`; and the one-second
+  `[lighttrace] 1s lights=N ownerSwaps=.. sourceChurn=.. reorder=.. energyChanges=..
+  ambientChanges=.. cameraChanges=.. skyChanges=.. reachBursts=.. reachCached=..
+  gpuFlips=.. shadowChanges=.. cursorTurns=.. ids=[ID@x,y ...] [energy=list]`.
+  A still frame is all zeros with `lights` steady; any non-zero counter names the
+  input that oscillated. `ids=` is the stable id of every source once a second
+  (the pointer light is always `FFFFFFFE`), so an id that repeats while the
+  tiles alternate proves the churn is one light moving, not two lamps.
+- `[ambient] path=speed|classic nightFloor=.. slider=..% scale=.. shardLevel=..
+  final=R,G,B`: once per change, the whole ambient chain including the night
+  floor, so moving that slider (or Sun / moon) shows the final the pass gets.
+- `[gump-relief] value=.. cursor=.. ui_pass=1 strength=.. radius=260
+  material=res://src/Render/shaders/uo_hue.gdshader pointer=X,Y`: once per
+  change, the three uniforms `uo_gump_relief` requires plus the material the UI
+  pass actually draws with.
+- `[lighttrace] cursor pick raw=<kind@x,y,z>(<id>) accepted=<kind@x,y,z>(<id>)
+  won=<bool> frame=<engine frame> turns=<n>`: the pointer-light decision,
+  logged when the raw hover pick or the accepted target changes. `raw` that
+  alternates while `accepted` stays put is the hysteresis working; `accepted`
+  that alternates means the rule is bypassed. Two lines with the same `frame=`
+  and different `raw=` mean the update ran twice in one frame.
+- RD target lifecycle (change-only): `[lighttrace] device reinit WxH (was WxH)`,
+  `speed light target create WxH`, `speed soften target create WxH`,
+  `speed present target create WxH (was WxH)`, `speed presented rid=0x.. soften=N`
+  and `speed pass disposed (<reason>)`. At rest only the first create lines
+  appear and `speed presented rid=` stays constant; a target that is re-created
+  every frame names its reason here. `ownerSwaps=0` and `lit=True` on the
+  one-second line is the healthy state.
+- The reach cache is bounded by aging, not by a wipe: entries asked for this
+  frame keep their map, and the least recently seen keys (a moved source's
+  trail of 1/8-tile keys) are evicted first. `[realtime-lights]`'s `evicted=`
+  and the `-lightstats` `cache=/computed=/evicted=` line report the trim; a
+  recompute count above the live source count in one frame is the old
+  whole-cache clear.
+- `GUO_LIGHTS_DUMP=DIR[;FRAMES[;EVERY]]`: every EVERY-th frame (default 30)
+  until FRAMES files (default 10), `DIR/lights_NNNNNN.txt` (N = the lit frame
+  count). Header lines start `#`: the ambient level, scene offset and `_maxZ`;
+  the readout under the mouse (`pixel=X,Y tile=X,Y,Z light=R,G,B block=Z|-
+  cover=Z|- roofed=bool`, the pixel in `TranslatedMousePositionByViewport`
+  space, read at the tile's ground Z); the player's tile and light; the
+  profile source. Beside it `DIR/lights_NNNNNN.png` is the light target as
+  drawn the frame before. Then the grid, one text row per tile row, north at the top:
+  `*` a light source, `@` the player, `#` a blocker or wall line above ground + 3, `^`
+  covered, `0`-`9` the brightest channel in tenths, `X` white; outside the
+  visible chunks `+` a blocker, `.` anything else. Then one `# light X,Y,Z r=R
+  curve=C energy=E color=#RRGGBB` per source. The pixel-to-tile inverse is
+  `RealtimeLightField.ScreenToTile`: with `u = px + offset.X`,
+  `v = py + offset.Y + 4z`, the tile is `(floor((u+v)/44 + 0.5),
+  floor((v-u)/44 + 0.5))`.
 
 The editor's lights demo (`tools/editor_smoke/README.md`) takes `,spell` to
 cast a spell-effect light beside its first walker every second.
@@ -3234,18 +3292,13 @@ bit 6, circle-of-transparency in bit 7). Classic never sets it.
 | `water_model` | int | 0 Classic (branch never taken), 1 `uo`, 2 `pixel`, 3 `cel`, 4 `realistic`, 5 `classicplus` |
 | `water_time` | float | seconds from the client clock |
 | `water_target_to_world` | vec4 | world px = target px * xy + zw; a tile's centre is ((X - Y) * 22, (X + Y) * 22 - 4 Z) |
-| `water_mask` | sampler2D | 256 x 256 RGBA8 ring of world cells (texel x mod N, y mod N; the shader takes N from the texture, so a 128-cell probe mask still works): R 255 water / 0 dry; G + 128 is the water's z, or for a dry cell its highest land or static z (0 when it has none); B shore distance along the eight directions, capped at 5, as distance / 5; A `255 - (far * 8 + post * 4)`, where `far` is the Chebyshev distance to the nearest dry cell capped at 30 (0 dry) and `post` marks a submerged dock post |
-| `water_depth_fade` | vec2 | cells from land at which a translucent water tile starts to thicken (x) and is opaque (y); y <= x leaves the tile's alpha alone. Default 9.5, 13 |
-| `water_floor_look` | vec2 | the seabed floor: x the cells from land at which it would reach the deep colour (default 17), y how much lighter its sand bars are (default 0.5) |
-| `water_floor_deep` | vec3 | the colour the seabed floor leans to with distance from land |
-| `water_seams` | float | 1 (default): a translucent water pixel on a cell boundary takes the alpha that, blended once per wet cell sharing it, adds up to the tile's own, so overlapping diamonds draw no line. 0: alpha untouched, for water art trimmed to tile once (`tools/seabed --seams art`) |
+| `water_mask` | sampler2D | 128 x 128 RGBA8 ring of world cells (texel x & 127, y & 127): R 255 water / 0 dry; G + 128 is the water's z, or for a dry cell its highest land or static z (0 when it has none) |
 | `water_mask_origin` | vec2 | the ring's first cell; cells outside it read as water at z -5 |
 | `water_tint` | vec4 | the colour swells lean towards |
 | `water_params` | vec4 | speed, scale (1 / world px), wave strength, foam strength |
 | `water_params2` | vec4 | glint, foam width (cells), brightness levels (0 smooth), ripple strength (0 ignores ripples) |
 | `water_params3` | vec4 | x: grain, world pixels per water pixel (1 the art's own grid); yzw unused |
-| `water_ripples` | sampler2D | 256 x 256 RG8, the ripple field over 128 x 128 cells, 2 x 2 texels a cell; R is the height, 128 flat; G the foam of a boat's wake, 0 none |
-| `water_wake_look` | vec2 | wake foam: x strength (0 none), y the grain of its breaking noise |
+| `water_ripples` | sampler2D | 256 x 256 R8, the ripple field over 128 x 128 cells, 2 x 2 texels a cell; 128 is flat |
 | `water_ripples_origin` | vec2 | the ripple window's first cell; outside it the surface is flat |
 
 The mask is rebuilt on the CPU when the player moves 8 cells or the loaded
@@ -3297,22 +3350,6 @@ lock and sorted allowlist, separated by newlines. Changing those policy values
 requires fresh consent; changing pack content alone does not. Policy is used
 only for its session's connection endpoint. Unknown or missing styles fall
 back to Classic. The player may always withdraw consent, including when locked.
-
-**Water panel** (owner request 2026-11-21): `-water` or Options > GUO > "Water (live)..."
-opens `WaterQuickGump`, which writes the fields below and the existing ones (style,
-`WaterRipples`, `ShallowShores` and its density) as each control changes, and saves the
-profile on close. Four ints tune the active styled water as a percent of the style's own
-number, 0..400 clamped, default 100 (= as authored, so a profile without them draws as
-before): `WaterTuneSpeed` (water_params.x), `WaterTuneWave` (water_params.z),
-`WaterTuneFoam` (water_params.w), `WaterTuneGlint` (water_params2.x). Classic tiles ignore them.
-
-**Shallow shores** (`ShallowShores`, UO+ flag 512, Options > World, default off) work only under a 
-non-Classic water style; the density is the strength (0 = off). `WaterMask` gains a B channel: for a wet 
-cell the distance in cells to the nearest dry cell along the eight directions, capped at 5, stored as 
-distance / 5 (0 for dry cells, 1 for unknown cells). The shader blends the four nearest cells so the band fades 
-across tile boundaries, tints water toward a sandy-teal floor near land, and adds two procedural caustic 
-layers scrolling in different directions, scaled by shard daylight. No art is loaded. Off, `water_shallow.x` 
-is 0 and the shader returns the style's colour unchanged.
 
 **Ripples** (`WaterRipples`, WATER-03) are a two-buffer wave equation stepped
 at 20 Hz on the CPU (a front moves about three cells a second) over the ripple window, which follows the player (it
@@ -3432,9 +3469,6 @@ profile fields, Options entries, automatic downloads or shard authority.
 | `depth.tint` | RGB array, each 0..1; `[0.12,0.24,0.42]` | sRGB target colour for the depth blend |
 | `depth.strength` | 0..1; 0 | Maximum tint blend; 0 disables depth tint |
 | `depth.falloff` | 0.25..64 cells; 8 | Tint blend is `strength * (1 - exp(-d / falloff))`. `d` is distance into water from the low-shore contour, not bathymetry: the current world mask contains no underwater floor depth |
-| `depth.fade_start`, `depth.fade_end` | 0..28 and 1..29 cells; 9.5 and 13 | Translucent water (a map whose water tiles are see-through) stays clear to `fade_start` cells from land and is opaque from `fade_end`; `fade_end` must exceed `fade_start`. The client draws with the defaults (`water_depth_fade`, section 44) |
-| `depth.floor_reach` | 2..40 cells; 17 | Distance over which a seabed floor tile darkens to the deep colour (`water_floor_look.x`) |
-| `depth.sand_bars` | 0..1; 0.5 | How much lighter the seabed's pale patches are (`water_floor_look.y`); 0 is an even bed |
 | `shoreline.width` | 0..2 cells; 0.22 | Distance from the low-shore contour covered by foam; 0 disables foam |
 | `shoreline.strength` | 0..1; 0.85 | Foam intensity (native brightness modulation for `classicplus`); 0 disables it; cliffs stay excluded |
 | `normal.amplitude` | 0..2; 0.22 | Dimensionless strength of the procedural surface normal/ripple perturbation; 0 disables ambient perturbation |
@@ -3443,8 +3477,6 @@ profile fields, Options entries, automatic downloads or shard authority.
 | `flow.direction` | two numbers -1..1; `[1,0]` | World cell X/Y direction, normalised when consumed; `[0,0]` disables flow without division by zero |
 | `flow.strength` | 0..8 cells/second; 0 | Pattern advection rate along direction; never moves objects or changes shard physics |
 | `wake.boat`, `wake.player`, `wake.object` | each 0..2; each 1 | Independent multipliers on boat, mobile and falling/thrown item/effect disturbance rates; 0 disables that source. `player` includes other mobiles, as in WATER-03 |
-| `wake.foam` | 0..2; 1 | White water in a boat's trail (`water_wake_look.x`); 0 leaves only the ripples |
-| `wake.length` | 0.25..3; 1 | Lifetime of a boat's trail as a share of the built-in 2 to 5 seconds |
 | `wake.damping` | 0.9..0.999; 0.985 | Amplitude retention per 20 Hz simulation step, independent of render FPS |
 | `lighting.reflection` | 0..1; 0 | Surface reflection blend; 0 disables it. Reflection source and reduced-tier fallback are W-02/W-07 work; no capture pass is authorised by this contract |
 | `lighting.sun_glint` | 0..1; 0.35 | Highlight strength; 0 disables highlights in every model |
@@ -3453,14 +3485,6 @@ profile fields, Options entries, automatic downloads or shard authority.
 | `clock.offset`, `clock.fixed_time` | each 0..3600 seconds; each 0 | Elapsed mode: `(elapsed_seconds * rate + offset) % 3600`; fixed mode: `fixed_time % 3600` (rate/offset ignored). No claim of seamless looping. This clock never changes native art animation or simulation time |
 | `pixel.levels` | integer 0..16; 6 | Brightness levels; 0 allows smooth style shading |
 | `pixel.grain` | integer 1..8 world pixels; 1 | Style pixel size; native art stays nearest-neighbour |
-
-The editor's Water panel (`#if TOOLS`, `addons/guo_editor/Water/WaterShallows.cs`) authors six of
-these today: `depth.fade_start`, `depth.fade_end`, `depth.floor_reach` and `depth.sand_bars`
-(`wake.foam` and `wake.length` are written at their defaults; the World view has no boat to
-show them on). The panel ends the fade at 13 cells, the reach of a seabed stage, though the
-schema allows more. It shows them in the previewed world, and saves and reloads them
-as a complete v2 document whose other fields come from the v1 draft by the correspondence
-below. The client itself still draws with the defaults; no pack carries the document.
 
 Numbers must be finite JSON numbers, not booleans or strings. The document
 uses the v1 transport envelope: at most 16 KiB of UTF-8, no BOM, duplicate keys
@@ -3483,8 +3507,6 @@ Contract gate: `python -m pytest tools/asset_store/test_water_schema.py` checks
 the schema, complete defaults, bounds and malformed group shapes, and verifies
 that the shipping v1 Python validator refuses the v2 set. The shared Store
 corpus also checks that refusal in both Python and C# installers.
-
-**Seabed floor contract.** Under a water style, a static that is Wet and whose tiledata name starts with `seabed` is a seabed floor: its mode byte carries bit 5 (0x20) beside the water bit 0x40, and the shader shades it from its own colour at the shore to `water_floor_deep` with the distance from land instead of drawing waves on it. `tools/seabed --seams shader` names its floor tiles `seabed sand` in the stage's tiledata. Classic tiles ignore the name.
 
 ## 42. Packet mods (`Data/Mods/<mod>/mod.json`, `load_mods`, ADR-0038)
 
@@ -4045,8 +4067,8 @@ its checkbox selected. Parent Options Apply does not overwrite panel edits.
 
 | Profile field | Type | Default | Meaning |
 |---|---|---|---|
-| `UoPlusFlags` (`uo_plus_flags`) | integer bit mask | 0 | 8 rain rings, 16 puddles, 32 wet player, 64 reserved sway, 256 water ripples, 512 shallow shores |
-| `UoPlusDensities` (`uo_plus_densities`) | object of feature-name → integer | `{}` | Independent 0–100 values, clamped at use; names `Fog`, `Leaves`, `Dust`, `RainRings`, `Puddles`, `WetPlayer`, `Sway`, `SpellLights`, `WaterRipples`, `ShallowShores` |
+| `UoPlusFlags` (`uo_plus_flags`) | integer bit mask | 0 | 8 rain rings, 16 puddles, 32 wet player, 64 reserved sway, 256 water ripples |
+| `UoPlusDensities` (`uo_plus_densities`) | object of feature-name → integer | `{}` | Independent 0–100 values, clamped at use; names `Fog`, `Leaves`, `Dust`, `RainRings`, `Puddles`, `WetPlayer`, `Sway`, `SpellLights`, `WaterRipples` |
 
 Fog/leaves/dust flags remain authoritative in `AmbientFog`, `AmbientLeaves`
 and `AmbientDust`; spell lights remain in `SpellLighting` (`spell_lighting`).
@@ -4151,20 +4173,6 @@ these fields are not retained-memory or total-allocation measurements. PerfDump
 also supplies `rd_frames_drawn_in_counter_window`,
 `rd_frames_fallback_in_counter_window` and `rd_last_frame_on_pass` to verify that
 timed observations actually used the pass.
-
-With lighting speed mode on, `speed_grid_cpu_ms` and `speed_reach_cpu_ms` are the
-CPU time per frame for the tile grid and for the light-reach stage. The reach stage
-is also split into `speed_reach_loop_cpu_ms` (collecting lights and each light's
-reach), `speed_light_inputs_cpu_ms` and `speed_shadow_inputs_cpu_ms`; the three
-sum to `speed_reach_cpu_ms`. The shadow inputs are split again into
-`speed_shadow_grid_cpu_ms`, `speed_shadow_physical_cpu_ms`,
-`speed_shadow_windows_cpu_ms`, `speed_shadow_statics_cpu_ms` and
-`speed_shadow_mobiles_cpu_ms`. All are 0 with classic lighting. With
-`GUO_SPEED_WINDOW_VERIFY=1` the client also rescans the tiles each frame and
-counts frames whose cached window-light candidates differ from the scan:
-`speed_window_verify` (the check is on), and the running totals
-`speed_window_verify_frames_total`, `speed_window_verify_objects_total` and
-`speed_window_verify_mismatches_total` (which must stay 0).
 
 Labs PerfProbe rows add `rd_frames_drawn`, `rd_frames_fallback`,
 `rd_upload_bytes_per_frame`, `rd_draw_calls_per_frame`, `rd_record_cpu_ms`,
@@ -4332,32 +4340,16 @@ wall-lamp standoff and projectile positions, plus enabled spell bursts within
 the existing cap. The lamp is ten UO Z units above its offer; distance uses
 eleven UO Z units per tile. A..E/custom curves, source colour/energy and a small
 deterministic temporal flicker feed the fragment. B uses `(1-d*d/r/r)^2`.
-An offer no profile sets a curve for uses C, the windowed inverse square
-(2026-11-21; it was B, whose saturated disc ended in a short hard rim).
-Wall faces use wrapped Lambert `clamp((n.l+0.25)/1.25,0,1)`: a face turned
-away from a light takes none of it; cards keep the 0.2 floor. Upward-facing
-receivers (ground, floors, roofs, wet) take `smoothstep(-3,3,lightZ-surfaceZ)`,
-so a lamp below a roof never lights the roof. A wall face samples the reach
-3/8 tile in front of its line, so window tiles (which do not block rays) and
-solid wall tiles beside them read the same light.
-Window statics that tiledata flags as light sources are offered as lights
-only when a non-window light stands on a roofed tile within 4 tiles; then they
-are a soft glow (radius at most 2, energy at most 0.45). Ambient uses AmbientFor,
+Facing dims back-facing walls/cards with a 0.2 floor. Ambient uses AmbientFor,
 the profile's Night floor (%), and the existing RoofDaylight ramp under cover.
 
 The loaded blocker grid retains the original fill rules. A speed-only cache
 depends on grid bounds, facet, loaded chunk identity, ObjectsVersion and both
 mesh content stamps. A change rebuilds it and hashes blockers; stable frames
 perform dependency checks only. Per-light reach reuses ComputeReach's exact
-rays at four samples per tile, at lamp height. A ray falls from the lamp's Z
-to the receiver tile's ground Z; a blocker shadows only where the ray passes
-below its top there, and a whole-tile blocker (post, pillar, tree) is a column
-of radius 0.35 tile in the tile's middle. R8G8 stores a filtered penumbra and
-one-tile dilation (summed-area-table construction): R is the box mean of the
-exact rays with half-width `min(0.12 x samples from the light, half the tile
-distance to the nearest blocker tile, 1.25 tiles)`, so shadows are sharp where
-they touch their blocker and widen across open ground. A linear reach sampler
-reads it; native art and surface lookups stay nearest.
+rays at four samples per tile, at lamp height. R8G8 stores exact visibility and
+one-tile dilation (summed-area-table construction). A linear reach sampler
+feathers the exact edge by 1/8 tile; native art and surface lookups stay nearest.
 Maps upload only on revision changes. No full-grid light field is computed.
 
 The two-pass soften uses a triangular kernel of 0..10 steps (default3), stopping
@@ -4619,10 +4611,7 @@ Unrecognized NoShoot/Bridge structures remain unknown rather than decorative.
 Native surface metadata remains eight bytes per occurrence. Output class/flags
 gain bit256 for a qualified physical receiver. Full native floors and terrain,
 fitted planar roofs, and single opaque wall faces can qualify; cutouts and
-unsupported recipes do not. A window wall piece qualifies like a plain one when
-its opaque pixels and four corners fit the face and its opening leaves at most
-30% of the face transparent (2026-11-21), so a facade reads one sun and lamp
-receipt instead of per-tile light/dark steps. Roof apparent lift is per graphic/slope, separate
+unsupported recipes do not. Roof apparent lift is per graphic/slope, separate
 from native physical Z. Internal kinds8/9/10 encode roof and wall recipes and are
 decoded back to ordinary roof/wall classes in the surface target.
 Moving, PNG-themed and numerically replaced map-art receivers do not qualify.
@@ -4668,126 +4657,3 @@ across physical discontinuities instead of mixing different floors.
 See `tools/scenarios/client/lighting_physical_world.md` for disconnected Britain
 proofs. Pure tests are distinct from GPU/native acceptance. These contracts do not
 claim full-world coverage, all roof shapes, full GI, or complete point-light rollout.
-
-## 53. Terrain layer file references
-
-The existing `TerrainLayers` reader loads `layers.json` beneath `GUO_LAYER_DIR`,
-or the OS ApplicationData `GUO/layers` default. That selected root and its
-ancestors are trusted configuration, including redirected or network roots.
-This correction does not change the JSON schema, logical layer IDs, rendering,
-opacity, mipmaps, filtering, AI policy or Store installation rules.
-
-Image references must be relative descendants of that root. Safe legacy relative
-backslashes normalize to forward slashes when accepted by the editor. Ordinary
-spaces, Unicode, nested paths and safe dot-prefixed names remain valid. Rooted,
-drive-relative, UNC/device, URI/ADS, traversal/dot/empty components, control
-characters, invalid Windows filename syntax, trailing dots/spaces and reserved
-device aliases are rejected before candidate filesystem inspection. Invalid or
-missing textures fail gracefully without purging their retained layer metadata.
-
-`TerrainLayerPaths` checks descendant entries parent first and rejects reparse
-points/links, including final and dangling leaves, or inspection errors. Fixed
-`layers.json` reads/writes and both image directories use the same boundary.
-The editor preflights a constructed decal destination before writing PNG or
-changing the form/model; rejected metadata saves preserve form and selection.
-
-An explicitly picked outside image remains an allowed import, including a
-redirected/network selection. Its destination is confined and copied byte for
-byte with the existing overwrite behavior. A safe inside file is normalized in
-place; an inside descendant link is rejected rather than retried as an outside
-import. Browse failures show status and free the dialog.
-
-These are check-before-open guards. Concurrent replacement, hard-link aliases
-and hostile mount changes are outside the guarantee; there is no hostile local
-process sandbox or transactional PNG-plus-JSON save claim. Tests use synthetic
-local files/links only; network spellings are lexical cases. See
-`tools/editor_smoke/terrain_paths/README.md` for focused checks.
-
-## 54. Competition benchmark results (Labs CompetitionBench, `tools/competition_bench`)
-
-Debug GuoLabs, forward_plus on vulkan only; written under the explicit external `GUO_BENCH_OUT`, never in the repo.
-`data/<label>/<scene>-<time>-<variant>/bench.json` (timed): `status` (`pass` or `unsupported`), `variant`, `scene`, `time`,
-`startup_s`, `process_wall_s`, `precondition_s`, `precondition_wall_s`, `rewarm_s` (wall-clock windows, each followed by a sim-clock rebase), `warmup_frames`, `sample_frames` (simulation frames of 1/60 s, the measured part),
-`repeats`, `profile_diff` (Profile fields the variant hook changed) and `allowed_fields`, `fixture` (coordinates, pinned clock,
-exact profile flags), `environment` (adapter, driver, method, achieved window, vsync), `simulation`, `repeatResults[]`. Each
-repeat has `frames`, `wall_s`, `warmup_wall_s`, `preceding_rewarm_wall_s` (the precondition wall seconds for repeat 0), `depthWorldFallbackFrames` (must be 0) and `gpu_ms`, `gpu_predraw_ms`, `gpu_viewport_ms`,
-`gpu_whole_frame_ms`, `cpu_ms`, `frame_ms`: `count, mean, median, p95, p99, min, max` in milliseconds (nearest rank).
-`gpu_ms` = pre-draw RD timestamp span + viewport GPU time, both read on the render thread at one resolution, over valid
-frames only. `gpu_coverage` counts resolved, valid and invalid frames (with reasons), per-repeat stamped/unavailable counts and
-the gates (valid fraction >= 99%, pass timestamps inside the span, total-to-whole ratio 0.93..1.07, resolved fraction); a failed gate
-fails the run. `gpu_state_before/after` is nvidia-smi `clocks.gr, clocks.mem, temperature, power.draw, pstate` or
-`unavailable`, with `gpu_clock_drift_flag` (graphics clock moved > 15%). `environment` also carries `adapterApiVersion`. `memoryBefore`/`memoryAfter` hold process, Godot, GC and video counters. `raw_gpu.csv` with `GUO_BENCH_RAW=1`.
-An unsupported variant writes only `status`, `variant: "unsupported"`, `requested_variant`.
-`capture.json` has `still`, `image_sha256` (RGBA8 pixels) and `sim_frame`. The runner's `summary-<label>.json` holds `seed`,
-`frames`, `planned_keys`, `env` per build, `builds` (path, git head, DLL sha256), `run_order` (round, position, build, UTC
-start, wall and startup seconds), `groups`, `failures`, `unsupported` and `scores`: per entry `status` (scored, DQ, PROVISIONAL,
-UNCERTIFIED, INVALID with `invalid_reasons`), added ms, penalty, `worst_key`, and a cross-session sanity delta against the
-frozen baseline summary whose sha256 is recorded.
-
-## 55. L4 map paging manifest (`GUO_LABS_PAGING`, `src/Labs/Paging`, ADR-0046)
-
-Labs only (Debug, `GuoLabs=true`); off while `GUO_LABS_PAGING` is empty. A
-local page pack is one folder holding a manifest and each page's MUL files:
-
-```json
-{"kind": "guo-page-manifest", "format": 1, "pages": [
-  {"page": "r0c3", "facet": 32, "width": 7168, "height": 4096, "version": "2026-10-28a",
-   "map": "map32.mul", "staidx": "staidx32.mul", "statics": "statics32.mul",
-   "sha256": {"map": "<64 hex>", "staidx": "<64 hex>", "statics": "<64 hex>"},
-   "neighbors": {"north": null, "east": "r0c4", "south": "r1c3", "west": null}}]}
-```
-
-- `page`: permanent logical ID, 1–64 letters, digits, `-` or `_`; unique.
-- `facet`: native facet ID, 32–79, unique. 0–31, 127 and 255 are refused.
-  Never renumber a deployed page.
-- `width`/`height`: tiles, positive multiples of 8, at most 32768 × 16384
-  (legacy packet coordinate masks).
-- `version`: 1–64 characters. Any change to version, dimensions or a hash is
-  new content: a resident copy is dropped and rebuilt.
-- `map`/`staidx`/`statics`: paths relative to the manifest folder; may not
-  leave it. MUL only in format 1 (no UOP). `map` must be exactly
-  blocks × 196 bytes, `staidx` blocks × 12, `statics` a multiple of 7; every
-  non-empty staidx entry (position ≠ 0xFFFFFFFF, size ≠ 0) must lie inside
-  `statics`.
-- `sha256`: lowercase or uppercase hex of each file; all three must match.
-- `neighbors`: optional; `north`/`east`/`south`/`west` name another page or
-  null. Neighbours are verified in the background, never loaded early.
-
-The whole manifest is refused on its first invalid entry. A page whose files
-fail verification is refused when entered; the client says so, names the
-doctor (`launchers/dev/paging_doctor`) and disconnects without building a
-map, so the client never plays on a facet the server did not choose. No server
-packet or protocol changes; the shard must already send the page's facet ID
-in its standard map-change packet.
-
-## 56. Mobile frame inspector (Labs)
-
-The opt-in Debug `GuoLabs=true` mobile inspector exports
-`UO_BUILD_DIR/mobile_debug/mobile-<serial>-<UTC>.json`, schema
-`guo/mobile-debug@1`. `frames` contains at most 300 chronological snapshots of
-one selected mobile. Changing selection clears history; freezing stops capture
-without pausing the game. The feature is absent from normal and exported clients.
-
-Each snapshot contains process-frame ID, client tick, serial, XYZ, interpolation
-offset XYZ, queued-step count, direction, animation index, observed-draw flag,
-focus/idle-reduction flags and pending atlas pages (`-1`: no presentation observed).
-Optional `Packet` contains the last observed movement update's arrival tick,
-destination and direction; arrival age is not network latency. `Layers` contains
-the draw-selected body/equipment animation, action, direction, frame/count and
-result. Submission is not proof of visible pixels. Screen coordinates retain the
-historical tile anchor and interpolated feet for the gizmos.
-
-Exports contain character serials and positions, never raw packet payloads or
-credentials. Keep them private. Recording/UI/GPU capture overhead makes these
-diagnostics unsuitable for performance comparisons. Doctor:
-`launchers/dev/mobile_debug_doctor`; scenario: `tools/scenarios/client/mobile_debug.md`.
-
-## 57. Layered multi authoring metadata (components format 1)
-
-The optional editor_layers version-1 extension preserves named layer IDs, visibility, locks and a component-order membership array. Legacy descriptions remain one-layer documents; native writers consume the unchanged components array. See [layered multi editing](layered_multi_editor.md) for the schema and shared editing API. Editor-hidden layers still export; retain the authoring JSON for future edits.
-
-## 58. Seabed stage (`tools/seabed`)
-
-`python tools/seabed/run.py generate [--facet 0] [--seed 1] [--out DIR] [--seams shader|art]` reads the install read only and writes `staidx<N>.mul`, `statics<N>.mul`, a `tiledata.mul` whose water statics 0x1796-0x17B2 carry the Translucent flag (omit with `--opaque-water`; opaque water hides the seabed), `files_override.txt` and `seabed.json` into `<UO_BUILD_DIR>/seabed/map<N>`. Play it with `--files-override <out>/files_override.txt`; the default client without it is unchanged. `seabed.json` holds `water_chunks` (8x8 blocks with any wet land or wet static), `eligible_chunks` (a dug bed cell within `shallow_max` cells of dry land), `covered_chunks` (at least one object placed), cell counts and `objects`. Same seed, same bytes. The id tables and the shallow rule are in `tools/seabed/README.md`. The floor hue ramp is measured, not computed: `tools/seabed/calibrate.py` photographs 64 hues in the client and fits them (README); the stage's art copy adds four edge-strip statics 0xFFFA-0xFFFD and the tiledata copy names them "water edge" (translucent), both stage-only. That describes `--seams art`, the stage for Classic tiles. The default, `--seams shader`, is for a water style: one floor hue (`PLAIN_FLOOR_HUE`), every cell of the band a bed, no trimmed art, no strips and no art file in the stage; the client fades the surface with depth and blends each water pixel once (section 44, `water_depth_fade` and `water_seams`). `seabed.json` records which as `seams`.
-
-`python tools/seabed/run.py measure [--data DIR] [--facet N] [--override FILE] [--band 24] [--out FILE]` reads any client data folder (or a stage, through its `files_override.txt`) and reports, per shore distance, how the water is made (opaque wet land or a dug bed under a water static), the bed's depth and land ids, and the share of cells holding a submerged object; over the band, the kinds by distance, group sizes, ids per group and how far an empty cell is from the nearest object. The JSON holds aggregate numbers only, never a cell of the map.

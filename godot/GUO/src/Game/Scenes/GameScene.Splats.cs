@@ -99,6 +99,207 @@ namespace GUO.Game.Scenes
 
         internal int SplatCount => _splatPlacements?.Count ?? 0;
 
+        /// <summary>Live preview/commit placement with a victim original and
+        /// sub-tile float offset (dx,dy in tiles, applied at bake time).
+        /// sizeMult fattens each gaussian's radii in place (1 = as authored);
+        /// minAlpha lifts see-through gaussians (0 = no override).</summary>
+        internal bool PlaceSplat(string key, string splatName, int x, int y, int z, float scale, float yaw, GameObjects.GameObject victim, float dx, float dy, float sizeMult = 1f, float minAlpha = 0f)
+        {
+            if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(splatName)
+                || !Renderer.SplatStage.TryGetSplat(splatName, out Renderer.SplatLodChain chain, out _)
+                || chain == null)
+            {
+                return false;
+            }
+
+            var p = new Renderer.SplatPlacement
+            {
+                Name = key,
+                VictimGraphic = victim != null ? victim.Graphic : (ushort)0,
+                OffsetX = dx,
+                OffsetY = dy,
+                SizeMult = sizeMult > 0f ? sizeMult : 1f,
+                MinAlpha = minAlpha,
+                Chain = chain,
+                Facet = _world.MapIndex,
+                X = x,
+                Y = y,
+                Z = z,
+                Scale = scale > 0f ? scale : 22f,
+                Yaw = yaw,
+                LockZ = true,
+                // PORT DEVIATION (GUO): this overload is the client's own
+                // generated placement (MoGe). Tag it so the MoGe toggle and
+                // pink pass find it by kind, not by a key prefix that a
+                // re-place or a saved name can change.
+                RawOnly = true,
+            };
+            var so = new GameObjects.SplatObject(_world, p) { Victim = victim };
+            _splatObjects[key] = so;
+            return true;
+        }
+
+        /// <summary>
+        /// PORT DEVIATION (GUO): MoGe debug geometry for one placement — the
+        /// art rect the model was fitted to (tight crop + full entry) and the
+        /// masked splat's 3-sigma extent inside it. Drawn only while
+        /// <see cref="Renderer.SplatPlacement.ShowOutline"/> is on.
+        /// </summary>
+        internal void SetSplatArtRect(string key, int artW, int artH,
+            int fullW, int fullH, int cropX, int cropY,
+            int ex, int ey, int ew, int eh)
+        {
+            if (_splatObjects.TryGetValue(key, out GameObjects.SplatObject so)
+                && so.Placement != null)
+            {
+                Renderer.SplatPlacement p = so.Placement;
+                p.ArtW = artW;
+                p.ArtH = artH;
+                p.ArtFullW = fullW;
+                p.ArtFullH = fullH;
+                p.ArtCropX = cropX;
+                p.ArtCropY = cropY;
+                p.ExtentX = ex;
+                p.ExtentY = ey;
+                p.ExtentW = ew;
+                p.ExtentH = eh;
+            }
+        }
+
+        /// <summary>MoGe debug tint for one placement (bake-time colour; the
+        /// chain data is untouched, so it is safe on a shared chain).</summary>
+        internal void SetSplatPink(string key, bool pink)
+        {
+            if (_splatObjects.TryGetValue(key, out GameObjects.SplatObject so)
+                && so.Placement != null)
+            {
+                so.Placement.Pink = pink;
+                so.InvalidateBake();
+            }
+        }
+
+        internal bool RemoveSplat(string key)
+        {
+            if (!_splatObjects.Remove(key, out GameObjects.SplatObject so))
+            {
+                return false;
+            }
+
+            GameObjects.GameObject v = so.Victim;
+            if (v != null && !v.IsDestroyed && !v.AllowedToDraw)
+            {
+                v.AllowedToDraw = true;
+                try
+                {
+                    var chunk = _world.Map.GetChunk(v.X, v.Y, false);
+                    if (chunk != null) { chunk.Mesh.IsDirty = true; }
+                }
+                catch
+                {
+                }
+            }
+
+            return true;
+        }
+
+        internal bool SetSplatOffset(string key, float dx, float dy)
+        {
+            if (!_splatObjects.TryGetValue(key, out GameObjects.SplatObject so) || so.Placement == null)
+            {
+                return false;
+            }
+
+            so.Placement.OffsetX = dx;
+            so.Placement.OffsetY = dy;
+            so.InvalidateBake();
+            return true;
+        }
+
+        internal bool SetSplatSizeAlpha(string key, float sizeMult, float minAlpha)
+        {
+            if (!_splatObjects.TryGetValue(key, out GameObjects.SplatObject so) || so.Placement == null)
+            {
+                return false;
+            }
+
+            var pl = so.Placement;
+            pl.SizeMult = sizeMult > 0f ? sizeMult : 1f;
+            pl.MinAlpha = minAlpha;
+            so.InvalidateBake();
+            return true;
+        }
+
+        internal List<GameObjects.SplatObject> GetSplatObjectsSnapshot()
+        {
+            return new List<GameObjects.SplatObject>(_splatObjects.Values);
+        }
+
+        internal void GetFpsViewStats(out int mobiles, out int items, out int statics, out int multis, out int lands, out int fx)
+        {
+            mobiles = items = statics = multis = lands = fx = 0;
+            if (_world?.Map == null)
+            {
+                return;
+            }
+
+            foreach (var chunk in _world.Map.GetUsedChunks())
+            {
+                if (chunk == null)
+                {
+                    continue;
+                }
+
+                for (int x = 0; x < 8; x++)
+                {
+                    for (int y = 0; y < 8; y++)
+                    {
+                        for (GameObject o = chunk.GetHeadObject(x, y); o != null; o = o.TNext)
+                        {
+                            if (o == null || o.IsDestroyed)
+                            {
+                                continue;
+                            }
+
+                            if (o is GameObjects.Mobile) mobiles++;
+                            else if (o is GameObjects.Item) items++;
+                            else if (o is GameObjects.Static) statics++;
+                            else if (o is GameObjects.Multi) multis++;
+                            else if (o is GameObjects.Land) lands++;
+                            else if (o is GameObjects.GameEffect) fx++;
+                        }
+                    }
+                }
+            }
+        }
+
+        internal void GetSplatStats(out int live, out int full, out long lod0, out long drawnG)
+        {
+            live = full = 0;
+            lod0 = drawnG = 0;
+
+            foreach (var kv in _splatObjects)
+            {
+                GameObjects.SplatObject o = kv.Value;
+                if (o == null)
+                {
+                    continue;
+                }
+
+                live++;
+                if (o.FullDetail)
+                {
+                    full++;
+                }
+
+                if (o.LastLevel == 0)
+                {
+                    lod0 += o.LastDrawn;
+                }
+
+                drawnG += o.LastDrawn;
+            }
+        }
+
         private readonly Dictionary<GameObjects.Multi, string> _themeHidden = new();
         private readonly Dictionary<GameObjects.Static, string> _skinHidden = new();
 
@@ -389,7 +590,10 @@ namespace GUO.Game.Scenes
                 // camera floor the zoom value sits on ZoomMin exactly (the
                 // setter clamps to it), so fully zoomed in draws lod0.
                 o.DrawZoom = zoom;
-                o.FullDetail = zoom <= Camera.ZoomMin;
+                // MoGe raw splats never LOD-decimate: full gaussian count at
+                // every zoom level. Other splats (staged/skin/theme) keep
+                // zoom-based LOD.
+                o.FullDetail = zoom <= Camera.ZoomMin || SplatObject.IsMogeRaw(o.Placement);
                 float k = p.Scale;
                 float x0 = float.MaxValue, y0 = float.MaxValue;
                 float x1 = float.MinValue, y1 = float.MinValue;

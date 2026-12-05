@@ -34,7 +34,7 @@ public partial class WeatherExitRetirementProbe : Node
         ProfileManager.Load("Offline","exit-fixture","exit-fixture");var p=ProfileManager.CurrentProfile;
         p.GameWindowFullSize=true;p.GameWindowSize=new GUO.Compat.Point(1280,720);p.TopbarGumpIsDisabled=true;p.UseCircleOfTransparency=false;
         p.LightingSpeedMode=true;p.SpeedModeLampShadows=0;p.SpeedModeSunShadows=false;p.SpeedModeWindowLight=false;
-        p.SpeedModeWeather=false;p.SpeedModeFog=false;p.SpeedModeReflections=false;p.WaterStyle="classic";
+        p.SpeedModeWeather=false;p.SpeedModeFog=false;p.SpeedModeReflections=false;
         world.CreatePlayer(1);world.MapIndex=0;world.Player.Graphic=0x190;world.Player.SetInWorldTile(1431,1691,20);
         var scene=new GameScene(world);_game.SetScene(scene);return scene;
     }

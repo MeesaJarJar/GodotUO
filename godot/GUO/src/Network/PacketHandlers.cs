@@ -28,6 +28,12 @@ namespace GUO.Network
 
         private static uint _requestedGridLoot;
 
+        // PORT DEVIATION (GUO): the shard sends a 60 KB TTS packet across many
+        // socket reads; warning on every poll buried the browser console in
+        // thousands of lines (and console entries cost memory). Keep one line
+        // per half second.
+        private static long _lastNeedMoreAt;
+
         private static readonly TextFileParser _parser = new TextFileParser(
             string.Empty,
             new[] { ' ' },
@@ -104,9 +110,14 @@ namespace GUO.Network
 
                     if (stream.Length < packetlength)
                     {
-                        Log.Warn(
-                            $"need more data ID: {packetID:X2} | off: {offset} | len: {packetlength} | stream.pos: {stream.Length}"
-                        );
+                        long now = System.Environment.TickCount64;
+                        if (now - _lastNeedMoreAt >= 500)
+                        {
+                            _lastNeedMoreAt = now;
+                            Log.Warn(
+                                $"need more data ID: {packetID:X2} | off: {offset} | len: {packetlength} | stream.pos: {stream.Length}"
+                            );
+                        }
 
                         // need more data
                         break;
@@ -2283,6 +2294,11 @@ namespace GUO.Network
                 GameActions.RequestMobileStatus(world, world.Player);
                 NetClient.Socket.Send_OpenChat("");
 
+                // PORT DEVIATION (GUO): tell the shard this client can play the
+                // server's TTS broadcast (0xBF 0x70). Classic clients never do,
+                // so the shard never sends them audio.
+                NetClient.Socket.Send_GuoTtsHello();
+
                 NetClient.Socket.Send_SkillsRequest(world.Player);
                 scene.DoubleClickDelayed(world.Player);
 
@@ -4158,6 +4174,27 @@ namespace GUO.Network
                 return;
             }
 
+            // PORT DEVIATION (GUO): season lock — ignore the shard's season
+            // packet and hold the user's chosen season instead.
+            Profile profile = ProfileManager.CurrentProfile;
+            if (profile != null && profile.SeasonLockEnabled)
+            {
+                int locked = profile.SeasonLockSeason;
+                if (locked < 0 || locked > 4)
+                {
+                    locked = 1;
+                }
+
+                world.OldSeason = (Season)locked;
+                world.OldMusicIndex = music;
+                if (world.Season != (Season)locked)
+                {
+                    world.ChangeSeason((Season)locked, music);
+                }
+
+                return;
+            }
+
             world.OldSeason = (Season)season;
             world.OldMusicIndex = music;
 
@@ -4191,6 +4228,13 @@ namespace GUO.Network
 
             switch (cmd)
             {
+                // PORT DEVIATION (GUO): shard-synthesised NPC voice. The server
+                // generates a line once, caches it and sends the MP3 to clients
+                // that sent the 0x71 hello. See GuoTtsClient.
+                case 0x70:
+                    GUO.IO.Audio.GuoTtsClient.Handle(world, ref p);
+                    break;
+
                 case 0:
                     break;
 

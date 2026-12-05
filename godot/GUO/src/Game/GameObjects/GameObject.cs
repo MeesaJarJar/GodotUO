@@ -179,6 +179,7 @@ namespace GUO.Game.GameObjects
 
         internal void ClearTileMembership()
         {
+            GUO.Game.Map.ChunkMesh.ClearCalls++; // PORT DEVIATION (GUO): churn diagnosis
             InvalidateTileLand();
             // PORT DEVIATION (GUO): direct unlink/Destroy bypasses Chunk.RemoveGameObject.
             // Retire cached geometry and its physical-cover SurfaceData before membership is lost.
@@ -225,6 +226,20 @@ namespace GUO.Game.GameObjects
             // PORT DEVIATION (GUO): keep the Labs harbor heave across a position refresh.
             RealScreenPosition.Y += HarborPixels;
 #endif
+            IsPositionChanged = false;
+
+            UpdateTextCoordsV();
+        }
+
+        /// <summary>
+        /// PORT DEVIATION (GUO): the camera moved but this object did not, so
+        /// its screen position is the old one plus a constant. The projection
+        /// is linear in the camera offset, so this is exact.
+        /// </summary>
+        public void ShiftRealScreenPosition(int dx, int dy)
+        {
+            RealScreenPosition.X += dx;
+            RealScreenPosition.Y += dy;
             IsPositionChanged = false;
 
             UpdateTextCoordsV();

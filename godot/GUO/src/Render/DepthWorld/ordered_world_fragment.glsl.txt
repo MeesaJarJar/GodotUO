@@ -9,6 +9,14 @@ layout(set = 1, binding = 2) uniform sampler2D art_texture2;
 layout(set = 1, binding = 3) uniform sampler2D art_texture3;
 layout(set = 1, binding = 4) uniform sampler2D hue_texture;
 layout(set = 1, binding = 5) uniform sampler2D light_texture;
+// PORT DEVIATION (GUO): Stage 1 parallax. The parallel normal page's RGB is
+// the baked normal and its alpha the height Art derived from those slopes.
+layout(set = 1, binding = 6) uniform sampler2D normal_texture0;
+layout(set = 1, binding = 7) uniform sampler2D normal_texture1;
+layout(set = 1, binding = 8) uniform sampler2D normal_texture2;
+layout(set = 1, binding = 9) uniform sampler2D normal_texture3;
+// Per-frame parameters (set 0, binding 3): x = parallax depth 0..1, 0 = off.
+layout(set = 0, binding = 3, std430) readonly buffer Parallax { vec4 parallax_params; };
 layout(push_constant, std430) uniform Frame {
     vec4 row0;
     vec4 row1;
@@ -19,6 +27,8 @@ layout(location = 0) in vec2 uv;
 layout(location = 1) in vec4 packed_hue;
 layout(location = 2) in vec3 land_normal;
 layout(location = 3) flat in uint art_slot;
+// The sprite's own atlas rect (xy min, zw max), from its four corners.
+layout(location = 4) flat in vec4 art_rect;
 layout(location = 0) out vec4 out_color;
 
 const int NONE = 0;
@@ -57,22 +67,72 @@ float get_light() {
     return base + ((brightlight * (base - 0.85355339)) - (base - 0.85355339));
 }
 
+// PORT DEVIATION (GUO): Stage 1 parallax occlusion, static sprites only.
+// A billboard has no real view ray, so the fixed iso assumption is used: the
+// camera looks at a SE-facing wall from about 30 degrees. Height comes from
+// the normal page's alpha (integrated at pack time); the shift is in atlas UV
+// and is clamped to the sprite's own rect. Eight steps, early-out.
+float pom_height(uint slot, vec2 p) {
+    if (slot == 0u) return textureLod(normal_texture0, p, 0.0).a;
+    else if (slot == 1u) return textureLod(normal_texture1, p, 0.0).a;
+    else if (slot == 2u) return textureLod(normal_texture2, p, 0.0).a;
+    return textureLod(normal_texture3, p, 0.0).a;
+}
+// A page with no baked normal (1x1 fallback) has no height to march.
+bool pom_present(uint slot) {
+    if (slot == 0u) return textureSize(normal_texture0, 0).x > 1;
+    else if (slot == 1u) return textureSize(normal_texture1, 0).x > 1;
+    else if (slot == 2u) return textureSize(normal_texture2, 0).x > 1;
+    return textureSize(normal_texture3, 0).x > 1;
+}
+vec2 pom_uv(uint slot, vec2 uv, vec4 rect) {
+    if (parallax_params.x <= 0.0 || !pom_present(slot)) return uv;
+    vec2 size = rect.zw - rect.xy;
+    if (size.x <= 0.0 || size.y <= 0.0) return uv;
+    // Assumed wall orientation: a SE face, 30 degrees above its normal.
+    const vec3 VIEW = vec3(0.45, 0.30, 0.84);
+    vec2 dir = (VIEW.xy / VIEW.z) * parallax_params.x * size;
+    const int STEPS = 8;
+    float layer = 1.0 / float(STEPS);
+    float current = 0.0;
+    vec2 p = uv;
+    float h = pom_height(slot, p);
+    vec2 inset;
+    if (slot == 0u) inset = vec2(0.5) / vec2(textureSize(normal_texture0, 0));
+    else if (slot == 1u) inset = vec2(0.5) / vec2(textureSize(normal_texture1, 0));
+    else if (slot == 2u) inset = vec2(0.5) / vec2(textureSize(normal_texture2, 0));
+    else inset = vec2(0.5) / vec2(textureSize(normal_texture3, 0));
+    for (int i = 0; i < STEPS; i++) {
+        if (current >= h) break;
+        current += layer;
+        p -= dir * layer;
+        p = clamp(p, rect.xy + inset, rect.zw - inset);
+        h = pom_height(slot, p);
+    }
+    return p;
+}
+
 void main() {
     // Literal bindings require no nonuniform descriptor-indexing feature.
     // LOD 0 matches the original nearest sampler's fixed MinLod/MaxLod=0,
     // and does not rely on implicit derivatives through the selection branch.
+    int raw_mode = int(floor(packed_hue.b * 255.0 + 0.5));
+    int mode = raw_mode & 0x3F;
+    // Parallax shifts the art fetch, so the mode is needed first. Land keeps
+    // its tile lighting; shadow/spectral/light sprites are not relief art.
+    bool pom = mode != LAND && mode != LAND_COLOR && mode != SHADOW
+        && mode != SPECTRAL && mode != LIGHTS;
+    vec2 sample_uv = pom ? pom_uv(art_slot, uv, art_rect) : uv;
     vec4 color;
-    if (art_slot == 0u) color = textureLod(art_texture0, uv, 0.0);
-    else if (art_slot == 1u) color = textureLod(art_texture1, uv, 0.0);
-    else if (art_slot == 2u) color = textureLod(art_texture2, uv, 0.0);
-    else color = textureLod(art_texture3, uv, 0.0);
+    if (art_slot == 0u) color = textureLod(art_texture0, sample_uv, 0.0);
+    else if (art_slot == 1u) color = textureLod(art_texture1, sample_uv, 0.0);
+    else if (art_slot == 2u) color = textureLod(art_texture2, sample_uv, 0.0);
+    else color = textureLod(art_texture3, sample_uv, 0.0);
     if (color.a == 0.0) discard;
     float hue = floor(packed_hue.r * 255.0 + 0.5) * 256.0
         + floor(packed_hue.g * 255.0 + 0.5);
-    int raw_mode = int(floor(packed_hue.b * 255.0 + 0.5));
     float alpha = packed_hue.a;
     bool use_trans = (raw_mode & 0x80) != 0;
-    int mode = raw_mode & 0x3F;
     // CPU rejects styled water, unsupported modes and non-premultiplied states
     // for the WHOLE frame before this shader is used. No silent shader fallback.
     if (alpha == 0.0) discard;

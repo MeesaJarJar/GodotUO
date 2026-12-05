@@ -9,6 +9,11 @@
   -->
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
+    <!-- The web export publishes self-contained for browser-wasm, and that
+         flows into project references. This one must match the client's web
+         framework (net9.0) or the build asks for the wasm-tools-net8
+         workload, which the fork's .NET 9 SDK does not ship. ADR-0008. -->
+    <TargetFramework Condition="'$(GodotTargetPlatform)' == 'web'">net9.0</TargetFramework>
     <AssemblyName>GUO.ModApi</AssemblyName>
     <RootNamespace>GUO.ModApi</RootNamespace>
     <Nullable>disable</Nullable>

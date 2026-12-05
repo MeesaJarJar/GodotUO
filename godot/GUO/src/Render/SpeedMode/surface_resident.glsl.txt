@@ -23,6 +23,8 @@ layout(location = 3) flat out uint art_slot;
 layout(location = 4) out vec3 surface_point;
 layout(location = 5) flat out uint surface_data;
 layout(location = 6) flat out vec2 surface_tile;
+// PORT DEVIATION (GUO): the sprite's own atlas rect (xy min, zw max).
+layout(location = 7) flat out vec4 art_rect;
 vec3 surface_position(vec2 pixel, vec2 tile, uint data) {
     float base_z = float(int((data >> 12u) & 255u) - 128);
     uint kind = data & 15u;
@@ -64,12 +66,19 @@ void main() {
     if (int(aux.z) > int(pc.draw.w)) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         uv = vec2(0.0); packed_hue = vec4(0.0); land_normal = vec3(0.0, 0.0, 1.0); art_slot = 0u;
+        art_rect = vec4(0.0);
         return;
     }
     const uint mesh_order[6] = uint[](0u,1u,2u,1u,3u,2u);
     const uint rect_order[6] = uint[](0u,2u,3u,0u,3u,1u);
     uint corner = quads[q].corners[0].normal.w > 0.5 ? rect_order[k] : mesh_order[k];
     Vertex v = quads[q].corners[corner];
+    vec4 t0 = quads[q].corners[0].position_uv;
+    vec4 t1 = quads[q].corners[1].position_uv;
+    vec4 t2 = quads[q].corners[2].position_uv;
+    vec4 t3 = quads[q].corners[3].position_uv;
+    art_rect = vec4(min(min(t0.zw, t1.zw), min(t2.zw, t3.zw)),
+                    max(max(t0.zw, t1.zw), max(t2.zw, t3.zw)));
     // Integer world-screen position minus the integer camera offset: exact,
     // the same value the canvas path computes before its view transform.
     vec2 local = v.position_uv.xy - vec2(float(int(pc.draw.y)), float(int(pc.draw.z)));
