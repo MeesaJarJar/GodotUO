@@ -147,7 +147,7 @@ namespace GUO.Configuration
         public bool TreeToStumps { get; set; }
         public bool EnableCaveBorder { get; set; }
         public bool HideVegetation { get; set; }
-        // PORT DEVIATION (GUO): season lock â€” override the shard's season packet.
+        // PORT DEVIATION (GUO): season lock — override the shard's season packet.
         public bool SeasonLockEnabled { get; set; }
         public int SeasonLockSeason { get; set; } = 1; // 0 Spring, 1 Summer, 2 Fall, 3 Winter, 4 Desolation
         public int FieldsType { get; set; } // 0 = normal, 1 = static, 2 = tile
@@ -731,7 +731,7 @@ namespace GUO.Configuration
         public int SunAzimuth { get => _sunAzimuth; set => _sunAzimuth = ((value % 360) + 360) % 360; }
         private int _sunAltitude = 35;
         public int SunAltitude { get => _sunAltitude; set => _sunAltitude = Math.Clamp(value, 1, 90); }
-        // PORT DEVIATION (GUO): ADR-0057 water surface. The level is mean + tide
+        // PORT DEVIATION (GUO): ADR-0050 water surface. The level is mean + tide
         // + seismic, all derived from the shard clock so every client agrees.
         private int _waterLevel = -5;
         public int WaterLevel { get => _waterLevel; set => _waterLevel = Math.Clamp(value, -40, 40); }

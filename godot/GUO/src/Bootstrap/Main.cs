@@ -11,7 +11,7 @@ using Godot;
 /// <remarks>
 /// What is left here is the part Godot does not do: resolving where the UO
 /// client data lives, parsing the flags the launchers pass, and starting the
-/// right mode. Keep game logic out of this file â€” it is plumbing.
+/// right mode. Keep game logic out of this file — it is plumbing.
 /// </remarks>
 public partial class Main : Node
 {

@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: BSD-2-Clause
 //
 // Ported from ClassicUO's ClassicUO.Renderer/MeshLayer.cs (BSD-2-Clause).
 // See docs/architecture/ADR-0004-world-mesh-on-canvas-meshes.md; the reasoning
@@ -113,16 +113,18 @@ namespace GUO.Renderer
         // PORT DEVIATION (GUO): ADR-0046 metadata; no change to MeshQuad.
         internal uint[] SurfaceData = new uint[INITIAL_CAPACITY];
         public int ContentStamp;
-        // PORT DEVIATION (GUO): geometry-only stamp. Alpha and hue writes
-        // (translucency, circle of transparency) leave it alone, so the lighting
-        // grid hash does not churn on them; lighting does not depend on alpha.
-        // Depth World and the retained canvas still read ContentStamp.
-        public int GeometryStamp;
         // PORT DEVIATION (GUO): ADR-0046 surface rows (a roof receiver's light
         // data) change without any geometry change. The resident compares this
         // stamp too, so a roof refresh repacks its copy without invalidating the
         // light and shadow grids, which hash ContentStamp.
         public int SurfaceStamp;
+        // PORT DEVIATION (GUO): idea from MeesaJarJar fork 495f077, done without
+        // touching ContentStamp. Same as ContentStamp except that per-vertex
+        // alpha and hue writes (translucency, circle of transparency) leave it
+        // alone, so the lighting grid hash does not churn on them; lighting
+        // does not depend on alpha. Depth World and the retained canvas still
+        // read ContentStamp.
+        public int GeometryStamp;
 
         // Per-frame visibility filtering
         public bool[] Visible = new bool[INITIAL_CAPACITY];
@@ -215,7 +217,7 @@ namespace GUO.Renderer
 
         /// <summary>
         /// Marks a sprite as visible this frame and updates its vertex alpha.
-        /// AlphaHue=0 means "not yet processed" â†’ treat as fully opaque.
+        /// AlphaHue=0 means "not yet processed" → treat as fully opaque.
         /// AlphaHue=255 means fully opaque. Any other value is a fade in progress.
         /// </summary>
         public void SetVisible(int index, byte alphaHue, bool circletrans = false)
@@ -277,7 +279,7 @@ namespace GUO.Renderer
 
             _alphaDirty = true;
             _alphaDirtyCount = 0;
-            ContentStamp++;
+            ContentStamp++; // alpha only: GeometryStamp stays
         }
 
         /// <summary>
@@ -307,7 +309,7 @@ namespace GUO.Renderer
 
         /// <summary>
         /// Writes a quad at a specific index from a texture atlas source rectangle.
-        /// Does not modify Count â€” caller is responsible for setting Count after all writes.
+        /// Does not modify Count — caller is responsible for setting Count after all writes.
         /// </summary>
         public void WriteQuadAt(int index, Texture2D texture, Rectangle sourceRect, int posX, int posY,
             Vector3 hue, float depth, float uvInset = 0f)
@@ -356,6 +358,7 @@ namespace GUO.Renderer
             GeometryStamp++;
             RecordVertexChanged(index);
 
+            GeometryStamp++;
             MarkVertexDirty();
         }
 
@@ -391,7 +394,7 @@ namespace GUO.Renderer
             // the vertex buffer separately in FlushAlphaChanges, so a pure
             // alpha or hue change did not have to rebuild indices. Here the
             // vertices and the selection are the same mesh, so either dirties
-            // it â€” which is why _alphaDirty is tested above and cleared here.
+            // it — which is why _alphaDirty is tested above and cleared here.
             _alphaDirty = false;
 
             VisibleSpriteCount = 0;
@@ -499,6 +502,7 @@ namespace GUO.Renderer
 
                 ArrayMesh mesh = _runMeshes[run];
                 mesh.ClearSurfaces();
+                GUO.Renderer.MeshRevisions.Bump(mesh.GetRid()); // retained canvas: contents changed under the same RID
 
                 // Disposed here, not by the finalizer thread: AddSurfaceFromArrays
                 // copies the data, and a Godot Array left to the GC is freed by
@@ -548,6 +552,7 @@ namespace GUO.Renderer
             WriteTriangles(index, 0);
 
             mesh.ClearSurfaces();
+            GUO.Renderer.MeshRevisions.Bump(mesh.GetRid()); // retained canvas: contents changed under the same RID
 
             using var arrays = new Godot.Collections.Array();
             arrays.Resize((int)Mesh.ArrayType.Max);
@@ -763,4 +768,3 @@ namespace GUO.Renderer
         }
     }
 }
-

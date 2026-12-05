@@ -141,7 +141,7 @@ public partial class WorldView
         ActionButton(recipes, "Scatter", () => QuickRecipe(false, "Paint", 7, 35, 2), "Many items over a 7-tile area at 35% density");
         ActionButton(recipes, "Terrain", () => QuickRecipe(true, "Paint", 5, 100, 1));
         ActionButton(recipes, "Sculpt", () => QuickRecipe(true, "Raise", 5, 100, 1));
-        ActionButton(recipes, "Terrain paletteâ€¦", PickTerrainPalette, "Open a Landscaper Terrain.xml palette or CentrED# land_brushes JSON dictionary");
+        ActionButton(recipes, "Terrain palette…", PickTerrainPalette, "Open a Landscaper Terrain.xml palette or CentrED# land_brushes JSON dictionary");
         _terrainPalette = new OptionButton { Name = "TerrainSwatches", Visible = false, FitToLongestItem = false, AllowReselect = true };
         library.AddChild(_terrainPalette);
         _terrainPalette.ItemSelected += SelectPaletteTerrain;
@@ -334,7 +334,7 @@ public partial class WorldView
     private void OnBrushDataLoaded() { _brushArt?.OnDataLoaded(); LoadBrushPresets(); RebuildVariants(); }
     internal bool TerrainLocked { get => _lockTerrain?.ButtonPressed == true; set { if (_lockTerrain != null) _lockTerrain.ButtonPressed = value; } }
     internal string BrushStatus => _status?.Text;
-    // The active tool and, for the brush, which recipe it is: "Brush Â· Single 1Ã—1 100%", "Brush Â· Scatter 7Ã—7 35%".
+    // The active tool and, for the brush, which recipe it is: "Brush · Single 1×1 100%", "Brush · Scatter 7×7 35%".
     internal string ToolLabel
     {
         get
@@ -344,7 +344,7 @@ public partial class WorldView
                 ? (_recipe.Land ? "Terrain" : _recipe.Size == 1 && _recipe.Density == 100 ? "Single" : "Scatter")
                 : _recipe.Operation;
             int n = Math.Clamp(_recipe.Size, 1, 31);
-            return $"Brush Â· {kind} {n}Ã—{n} {_recipe.Density}%";
+            return $"Brush · {kind} {n}×{n} {_recipe.Density}%";
         }
     }
     internal void QuickRecipeForSmoke(string name)
@@ -428,7 +428,7 @@ public partial class WorldView
                 current[index] = (current[index].Id, (int)value);
                 _recipe.Variants = _weights.Text = string.Join(", ", current.Select(t => $"0x{t.Id:X4}:{t.Weight}"));
             };
-            ActionButton(row, "Ã—", () =>
+            ActionButton(row, "×", () =>
             {
                 var current = WorldBrush.ParseVariants(_recipe.Variants); if (index < current.Count) current.RemoveAt(index);
                 _recipe.Variants = _weights.Text = string.Join(", ", current.Select(t => $"0x{t.Id:X4}:{t.Weight}")); RebuildVariants();
@@ -526,7 +526,7 @@ public partial class WorldView
     {
         foreach (Node n in _quickFavorites.GetChildren()) { _quickFavorites.RemoveChild(n); n.QueueFree(); }
         var list = new VBoxContainer(); _quickFavorites.AddChild(list);
-        list.AddChild(new Label { Text = "Quick favorites Â· Q / Esc to close" });
+        list.AddChild(new Label { Text = "Quick favorites · Q / Esc to close" });
         foreach (uint id in _favorites)
             ActionButton(list, NameThenId(id, (int)(id < EditorData.LandCount ? id : id - EditorData.LandCount)), () => { _quickFavorites.Hide(); UseFavorite(id); });
         if (_favorites.Count == 0) list.AddChild(new Label { Text = "Use + Favorite in the brush library" });
@@ -541,12 +541,12 @@ public partial class WorldView
             _previewArt = _data.CurrentArt;
             Image image = _data.ArtImage(_previewArt);
             _brushPreview.Texture = image == null ? null : ImageTexture.CreateFromImage(image);
-            _brush.TooltipText = $"{(_previewArt < EditorData.LandCount ? "Land" : "Static")} Â· {_data.NameOf(_previewArt)}";
+            _brush.TooltipText = $"{(_previewArt < EditorData.LandCount ? "Land" : "Static")} · {_data.NameOf(_previewArt)}";
         }
         if (_workspaceClock < 0.10) return;
         _workspaceClock = 0;
         UpdateNearbyTiles();
-        _historyLabel.Text = $"Undo {_editor.UndoCount} Â· Redo {_editor.RedoCount}\n{_editor.LastWhat}";
+        _historyLabel.Text = $"Undo {_editor.UndoCount} · Redo {_editor.RedoCount}\n{_editor.LastWhat}";
         if (_pinNearby?.ButtonPressed != true && _host.Picked is GameObject o && !_painting && _stackIndex < 0 && _stackCell != ((int)o.X, (int)o.Y)) RefreshStack(o.X, o.Y);
         _guides.BrushCells.Clear();
         _guides.BrushRepairs.Clear();
@@ -576,17 +576,17 @@ public partial class WorldView
             WorldTool.AudioZones => "Client audio boundaries",
             _ => "Inspect & navigate",
         };
-        _previewLabel.Text = $"{ToolLabel} Â· {destination} Â· map{_host.Facet}";
+        _previewLabel.Text = $"{ToolLabel} · {destination} · map{_host.Facet}";
         _guides.PlaneZ = null;
         if (Tool != WorldTool.Brush || _host.Picked is not GameObject h || _modeNode?.Data == null) return;
 
         WorldBrush recipe = _strokeRecipe ?? _recipe;
         uint art = _strokeRecipe != null ? _strokeArt : _data?.CurrentArt ?? 0;
-        if (recipe.Operation == WorldCoastPair.Operation && recipe.Coast != null) _previewLabel.Text += $" Â· {recipe.Coast.Label}";
+        if (recipe.Operation == WorldCoastPair.Operation && recipe.Coast != null) _previewLabel.Text += $" · {recipe.Coast.Label}";
         string refusal = BrushRefusal(recipe, art);
         if (refusal != null)
         {
-            _previewLabel.Text += $" Â· {refusal}";
+            _previewLabel.Text += $" · {refusal}";
             return;
         }
 
@@ -602,10 +602,10 @@ public partial class WorldView
             if (texture != null) _guides.Ghosts.Add((c.X, c.Y, c.Z, texture));
         }
         _guides.PlaneZ = recipe.FixedHeight ? recipe.Height : null;
-        _previewLabel.Text += $" Â· {plan.Cells.Count} to change Â· {plan.Skipped} skipped";
-        if (repairs > 0) _previewLabel.Text += $" Â· {repairs} edge repairs";
-        if (_strokeCapped) _previewLabel.Text += " Â· stroke limit";
-        if (_painting) _previewLabel.Text += " Â· release to apply Â· Esc cancels";
+        _previewLabel.Text += $" · {plan.Cells.Count} to change · {plan.Skipped} skipped";
+        if (repairs > 0) _previewLabel.Text += $" · {repairs} edge repairs";
+        if (_strokeCapped) _previewLabel.Text += " · stroke limit";
+        if (_painting) _previewLabel.Text += " · release to apply · Esc cancels";
     }
 
     private bool WorkspaceInput(InputEvent e)
@@ -749,7 +749,7 @@ public partial class WorldView
             var plan = recipe.Plan(_modeNode.Data, _stroke, BrushId(art));
             if (plan.Cells.Count == 0) _status.Text = plan.Reason ?? "Nothing changed";
             else if (plan.Apply(_editor, _host.Facet, recipe.Operation) && _strokeCapped)
-                _status.Text += " Â· stroke limit reached";
+                _status.Text += " · stroke limit reached";
             _stackIndex = -1;
             _stackCell = null;
         }
@@ -794,7 +794,7 @@ public partial class WorldView
             int occurrence = occurrences.GetValueOrDefault(key);
             occurrences[key] = occurrence + 1;
             _stackEntries.Add(new StackEntry(x, y, s.Z, s.Id, false, s.Hue, occurrence));
-            _stack.AddItem($"{NameThenId(EditorData.LandCount + s.Id, s.Id)}\nZ {s.Z} Â· hue {s.Hue}", GhostTexture(EditorData.LandCount + s.Id));
+            _stack.AddItem($"{NameThenId(EditorData.LandCount + s.Id, s.Id)}\nZ {s.Z} · hue {s.Hue}", GhostTexture(EditorData.LandCount + s.Id));
         }
         BlockData b = _modeNode?.Data?.Block(x >> 3, y >> 3);
         if (b != null)
@@ -830,7 +830,7 @@ public partial class WorldView
         _data.CurrentArt = land ? art : EditorData.LandCount + art;
         BrushHue = hue;
         SetBrushTarget(land);
-        _status.Text = $"Picked {NameThenId(_data.CurrentArt, art)} Â· Z {z}";
+        _status.Text = $"Picked {NameThenId(_data.CurrentArt, art)} · Z {z}";
     }
 
     private void TransformStackSelection()
@@ -872,11 +872,11 @@ public partial class WorldView
             : $"Chosen: {NameThenId(EditorData.LandCount + s.Id, s.Id)} at Z {s.Z}. Type Z / ground offset and Hue, then press Set Z / hue";
     }
 
-    /// <summary>ED6: an item or ground tile as its name first and its number second ("tree Â· 0x0CCA").</summary>
+    /// <summary>ED6: an item or ground tile as its name first and its number second ("tree · 0x0CCA").</summary>
     private string NameThenId(uint art, int id)
     {
         string name = _data?.NameOf(art);
-        return string.IsNullOrWhiteSpace(name) ? $"0x{id:X4}" : $"{name} Â· 0x{id:X4}";
+        return string.IsNullOrWhiteSpace(name) ? $"0x{id:X4}" : $"{name} · 0x{id:X4}";
     }
 
     private string PresetPath => Path.Combine(_host.Project?.Root ?? Path.Combine(EditorData.RepoRoot, "build", "world", "default"), "brushes.cfg");
