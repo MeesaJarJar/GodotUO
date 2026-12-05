@@ -268,12 +268,28 @@ vec4 uo_shade(vec4 color, vec2 screen_uv, vec2 screen_pixel_size) {
 		color.rgb = get_rgb(color.g, hue);
 	}
 
+	// PORT DEVIATION (GUO): art-derived relief for every other sprite. Upstream
+	// only shades LAND and LAND_COLOR, so a static, wall or roof is flat; here
+	// the art slope is normalised against the flat value, so a level surface
+	// keeps its exact colour and only the slopes change. The sun's specular is
+	// additive and relative to the flat value, so a highlight reads on dark
+	// walls too (the multiplicative term alone cannot lift them).
+	if (art_relief > 0.0 && ui_gump_pass < 0.5 && mode != LAND && mode != LAND_COLOR
+			&& mode != LIGHTS && mode != SHADOW && mode != SPECTRAL) {
+		float flat = max(get_light_n(vec3(0.0, 0.0, 1.0)), 0.05);
+		color.rgb *= get_light_n(art_n) / flat;
+
+		vec3 half_vector = normalize(normalize(art_light) + vec3(0.0, 0.0, 1.0));
+		float spec_flat = pow(max(dot(vec3(0.0, 0.0, 1.0), half_vector), 0.0), 24.0);
+		float spec = pow(max(dot(art_n, half_vector), 0.0), 24.0) - spec_flat;
+		color.rgb += vec3(max(spec, 0.0) * art_relief * 0.9);
+	}
+
 	if (water_floor) {
 		if (water_model > 0) {
 			color.rgb = water_floor_shade(color.rgb, screen_uv * (1.0 / screen_pixel_size));
 		}
-	} else if (water && water_model > 0) {
-		color.rgb = water_shade(color.rgb, screen_uv * (1.0 / screen_pixel_size));
+	} else if (water && water_model > 0) {		color.rgb = water_shade(color.rgb, screen_uv * (1.0 / screen_pixel_size));
 		alpha = water_alpha(water_seam_alpha(alpha, screen_uv * (1.0 / screen_pixel_size)),
 				screen_uv * (1.0 / screen_pixel_size));
 	}

@@ -556,6 +556,8 @@ namespace GUO.Game.Scenes
                 {
                     _rtLogAt = Time.Ticks;
                     string line = $"[realtime-lights] grid={_rtField.Width}x{_rtField.Height} lights={_rtSourceCount} " +
+                              $"range={ProfileManager.CurrentProfile?.SpeedModeLightRange ?? 0}% " +
+                              $"bright={ProfileManager.CurrentProfile?.SpeedModeLightBrightness ?? 0}% " +
                               $"computed={_rtField.LastComputed} evicted={_rtField.LastEvicted} cached={_rtField.CacheCount} " +
                               $"quads={_rtTarget.LastQuads} sprites={_rtTarget.LastSprites} roofs={_rtRoofs} above={_rtAbove} darkQuads={_rtDarkQuads} faces={_rtWallFaces} fine={_rtField.FineScale} ambient={_rtField.Ambient} " +
                               $"rebuild={(geometryChanged ? 1 : 0)} rebuilds={_rtGeometryBuilds} " +
