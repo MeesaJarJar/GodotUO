@@ -24,6 +24,11 @@ namespace GUO.Game.Scenes
         // where the classic light target goes. Off: none of this is built.
         private RealtimeLightField _rtField;
         private RealtimeLightTarget _rtTarget;
+        // ADR-0039 GPU field: desktop Forward+/Mobile computes the fine sum and
+        // encode on the render thread. Null means the exact CPU path is in use
+        // (web/mobile, Compatibility, an unsupported device, or a GPU failure).
+        private RealtimeLightFieldGpu _rtGpuField;
+        private bool _rtGpuTried;
         private RealtimeLightField.Source[] _rtSources;
         private int _rtSourceCount;
         private readonly Dictionary<uint, float> _lightFade = new();
@@ -34,9 +39,60 @@ namespace GUO.Game.Scenes
         private long _rtLogAt;
         private int _rtRoofs, _rtAbove, _rtDarkQuads, _rtWallFaces;
         private byte[] _rtFieldBytes;
+        private bool _rtGpuBoundLast;
+        // Port-deviation: the pointer light's held hover target and the
+        // gather-gated stability filter for the per-frame hover pick (see
+        // TryRealtimeCursorPoint).
+        private RealtimeLightEffects.CursorPickHold _rtCursorHold;
+        private readonly RadiusHold _rtRadius = new();
+
+        // PORT DEVIATION (GUO): the target's geometry is retained in
+        // world-anchored pixels; these say what it was built for. A camera move
+        // is not among them: it only updates the item transform. The field
+        // uploads when its inputs change (desktop; a web/mobile build may
+        // throttle the field only).
+        private bool _rtDrawn;
+        private float _rtLastZoom = 1f;
+        private int _rtLastGridW, _rtLastGridH, _rtLastOriginX, _rtLastOriginY;
+        private int _rtGeometryBuilds;
+
+        // The field texture is recomputed when its inputs change: the sources,
+        // ambient/daylight/soften or the blocker grid. An unchanged field is
+        // reused exactly (the target keeps its texture and roof ambient).
+        private bool _rtFieldValid;
+        private float _rtLastLevel, _rtLastDaylight;
+        private int _rtLastSoften;
+        private RealtimeLightField.Source[] _rtLastSources = Array.Empty<RealtimeLightField.Source>();
+        private int _rtLastSourceCount;
+
+        // The blocker grid is rebuilt only when its chunks or bounds change
+        // (its walk is a full chunk pass; it used to run every frame).
+        private ulong _rtGridVersion = ulong.MaxValue;
+        private int _rtGridOriginX, _rtGridOriginY, _rtGridW, _rtGridH;
+
+        // The grid depends on land/static content, not on every walking
+        // mobile (ObjectsVersion bumped for those). Content stamps catch a
+        // real change; a slow force covers dynamic statics (doors, dropped
+        // items), as the speed-mode grid does.
+        private long _rtNextGridForce;
+        private static readonly long RtGridForceTicks = 750 * System.Diagnostics.Stopwatch.Frequency / 1000;
+
+        // A changed field was throttled at ~10 Hz on the web to keep its cost
+        // out; desktop uploads it the same frame. A geometry rebuild is never
+        // throttled.
+        private long _rtLastFieldTicks;
+        private static readonly long RtFieldIntervalTicks = 100 * System.Diagnostics.Stopwatch.Frequency / 1000;
+        private static readonly bool RtThrottleField = OS.HasFeature("web") || OS.HasFeature("mobile");
 
         /// <summary>Margin of tiles around the visible chunks, so a light just off screen still reaches in.</summary>
         private const int RtMargin = 8;
+
+        /// <summary>
+        /// Extra screen pixels of geometry kept around the target: the retained
+        /// quads must still cover the view after the camera moves within the
+        /// same visible chunk set (one chunk is 8 tiles, 352 px across).
+        /// </summary>
+        private const int RtRetainMargin = 512;
 
         /// <summary>Effective screen diameter per tile after corner averaging and falloff.</summary>
         private const float RadiusDiameter = 44f;
@@ -91,23 +147,56 @@ namespace GUO.Game.Scenes
                 return;
             }
 
-            ref readonly var info = ref Client.Game.UO.Lights.GetLight(light.ID);
+            // PORT DEVIATION (GUO): one light id per object, whichever offer
+            // path saw it. AddLight used tiledata Layer for a static/multi while
+            // the chunk scan used LightIndex; Layer is 0 for a lamp, so GetLight
+            // returned no texture and the fallback radius (3) replaced the real
+            // one (5). When the two paths alternate (drawn sprite vs scan-only)
+            // the radius - and with it the reach and the field - toggled every
+            // frame. Carried items keep the offer's id as before.
+            byte lightId = obj is Static st && graphic == st.Graphic ? (byte)st.ItemData.LightIndex
+                : obj is Multi mu && graphic == mu.Graphic ? (byte)mu.ItemData.LightIndex
+                : light.ID;
+
+            ref readonly var info = ref Client.Game.UO.Lights.GetLight(lightId);
             // Width is a diameter, not a radius. Widening it washed together
             // nearby carriers and lamps into one nearly saturated plaza.
-            int radius = info.Texture == null ? 3 : Math.Max(2, (int)MathF.Round(info.UV.Width / RadiusDiameter));
+            int baseRadius = info.Texture == null ? 3 : Math.Max(2, (int)MathF.Round(info.UV.Width / RadiusDiameter));
+            int radius = baseRadius;
 
             // The light profile file (section 45): unset fields keep the offer's.
             var profiles = RealtimeLightProfiles.Current;
-            LightProfile p = profiles.Resolve(graphic, light.ID);
+            LightProfile p = profiles.Resolve(graphic, lightId);
             if (p.Radius > 0) radius = p.Radius;
             if (p.RadiusScale > 0f) radius = Math.Max(1, (int)MathF.Round(radius * p.RadiusScale));
             Godot.Color color = p.Color ?? RealtimeLightColor(light.Color, light.IsHue);
             LightCurve curve = p.Curve ?? LightCurve.B;
             float energy = p.Energy > 0f ? p.Energy : RealtimeLightField.Energy;
+
+            // PORT DEVIATION (GUO): the GUO lighting panel's range, brightness
+            // and energy drive this path too. They were speed-mode only, which
+            // left a browser (no RenderingDevice) with no controls for the
+            // lighting it actually draws. 100% each is the neutral default.
+            Profile profile = ProfileManager.CurrentProfile;
+            float rangeMul = 1f;
+            if (profile != null)
+            {
+                rangeMul = Math.Clamp(profile.SpeedModeLightRange, 25, 2000) * 0.01f;
+                float energyMul = Math.Clamp(profile.SpeedModeLightBrightness, 25, 200) * 0.01f
+                    * Math.Clamp(profile.SpeedModeLightEnergy, 25, 1000) * 0.01f;
+                radius = Math.Max(1, (int)MathF.Round(radius * rangeMul));
+                energy *= energyMul;
+            }
             // PORT DEVIATION (GUO): fade in over ~1s when a light first comes
             // into view, so it does not flash on at full brightness.
             uint fadeKey = obj is Entity ent ? ent.Serial : 0u;
             if (fadeKey == 0u) fadeKey = (uint)(obj.X * 100000 + obj.Y * 100 + obj.Z + 1000000);
+            // PORT DEVIATION (GUO): a stationary lamp keeps one radius. Even with
+            // the id above stable, a term that flips (a profile row, a light
+            // texture load) must not toggle 3<->5 every frame; a new value has to
+            // hold for three frames before it replaces the shown one.
+            int computedRadius = radius;
+            radius = _rtRadius.Resolve(fadeKey, computedRadius, Engine.GetProcessFrames());
             _lightFadeSeen.Add(fadeKey);
             float fade = _lightFade.TryGetValue(fadeKey, out var f) ? f : 0f;
             fade = MathF.Min(1f, fade + (float)Time.Delta);
@@ -121,11 +210,31 @@ namespace GUO.Game.Scenes
             float ox = (obj.Offset.X + obj.Offset.Y) / 44f;
             float oy = (obj.Offset.Y - obj.Offset.X) / 44f;
             _rtSources[_rtSourceCount++] = new RealtimeLightField.Source(
-                obj.X, obj.Y, obj.Z, radius, color, ox, oy, curve, energy, custom);
+                obj.X, obj.Y, obj.Z, radius, color, ox, oy, curve, energy, custom, fadeKey);
 #if DEBUG
             ObserveAttributionLight(obj,"record-source-added",lightId:light.ID);
 #endif
         }
+
+        /// <summary>
+        /// The geometry decision: the retained land and static quads are
+        /// rebuilt only when something structural changed (or the target is
+        /// new/missing). A camera move only updates their transform.
+        /// </summary>
+        internal static bool RealtimeGeometryNeedsBuild(
+            bool drawn, bool worldChanged, bool gridChanged, bool zoomChanged, bool targetMissing)
+            => !drawn || worldChanged || gridChanged || zoomChanged || targetMissing;
+
+        /// <summary>
+        /// The field decision: update when this frame's inputs differ from the
+        /// uploaded field (sources, ambient, soften, grid) or the geometry was
+        /// rebuilt. An unchanged field is reused exactly, so an idle frame
+        /// costs nothing and a camera move never recomputes it. A throttled
+        /// platform (web/mobile) may defer a changed field, but never one
+        /// behind a geometry rebuild.
+        /// </summary>
+        internal static bool RealtimeFieldNeedsUpdate(bool fieldChanged, bool geometryBuilt, bool throttled)
+            => geometryBuilt || (fieldChanged && !throttled);
 
         /// <summary>Classic clears its target; the mode's texture is the override.</summary>
         private bool PrepareRealtimeLightTarget(UltimaBatcher2D batcher, RenderTargets renderTargets)
@@ -162,9 +271,20 @@ namespace GUO.Game.Scenes
         {
             _rtTarget?.Dispose();
             _rtTarget = null;
+            _rtGpuField?.Dispose();
+            _rtGpuField = null;
+            _rtGpuTried = false;
             _rtField = null;
             _rtSourceCount = 0;
             _rtKeys.Clear();
+            _rtDrawn = false;
+            _rtFieldValid = false;
+            _rtLastSourceCount = 0;
+            // The next field instance must build its own grid, even in the
+            // same chunk bounds.
+            _rtGridVersion = ulong.MaxValue;
+            _rtNextGridForce = 0;
+            _rtLastGridW = _rtLastGridH = _rtLastOriginX = _rtLastOriginY = 0;
             RealtimeLightTexture = null;
             if (renderTargets != null) renderTargets.LightOverride = null;
         }
@@ -193,6 +313,10 @@ namespace GUO.Game.Scenes
             {
                 _rtField ??= new RealtimeLightField();
                 _rtTarget ??= new RealtimeLightTarget();
+                if (_rtTarget.Width != lightTarget.Width || _rtTarget.Height != lightTarget.Height)
+                {
+                    _rtDrawn = false;
+                }
                 _rtTarget.EnsureSize(lightTarget.Parent, lightTarget.Width, lightTarget.Height);
                 if (!_rtTarget.IsBuilt)
                 {
@@ -200,22 +324,211 @@ namespace GUO.Game.Scenes
                     return;
                 }
 
-                BuildRealtimeGrid();
+                bool gridRebuilt = BuildRealtimeGrid();
                 long t1 = RealtimeLightsDebug.Stamp();
+
+                // PORT DEVIATION (GUO): the cursor light is set once per frame in
+                // UpdateRealtimeCursorLight (GameScene.Draw), before both paths.
+                Profile profile = ProfileManager.CurrentProfile;
 
                 // Spell-effect lights (RealtimeLightEffects) after the offers.
                 _rtSources ??= new RealtimeLightField.Source[RtSourceCapacity];
                 int temporary = RealtimeLightEffects.Collect(Time.Ticks, _rtSources, _rtSourceCount,
                     SpellLighting.Enabled(ProfileManager.CurrentProfile));
                 _rtSourceCount += temporary;
+                // PORT DEVIATION (GUO): the same stable source order as the
+                // speed path, so index-keyed inputs cannot change on their own.
+                new Span<RealtimeLightField.Source>(_rtSources, 0, _rtSourceCount).Sort(RtSourceOrder);
                 var sources = new ReadOnlySpan<RealtimeLightField.Source>(_rtSources, 0, _rtSourceCount);
-                _rtField.Compute(RealtimeAmbientLevel(), sources);
-                long t2 = RealtimeLightsDebug.Stamp();
-                DrawRealtimeGeometry(ref matrix);
-                long t3 = RealtimeLightsDebug.Stamp();
+                LightFrameTrace.Sources(sources);
 
-                RealtimeLightsDebug.Record(new RealtimeLightsDebug.Budget(_rtSourceCount, temporary, _rtField.LastComputed,
-                    RealtimeLightsDebug.Ms(t0, t1), RealtimeLightsDebug.Ms(t1, t2), RealtimeLightsDebug.Ms(t2, t3)));
+                // PORT DEVIATION (GUO): the canvas realtime target's ambient is
+                // the world/classic light level (plus the panel's night floor),
+                // then scaled by the UO+ Sun/moon daylight factor below. That
+                // slider no longer zeroes the target through a raw 0..1 ambient
+                // multiplier; 0% is handled by ClassicDaylightMultiplier.
+                float level = RealtimeAmbientLevel();
+                float nightFloor = profile == null
+                    ? 0f
+                    : Math.Clamp(profile.SpeedModeNightFloor, 0, 100) * 0.01f;
+                int soften = profile == null
+                    ? 1
+                    : 1 + Math.Clamp(profile.SpeedModeSoften, 0, 10) / 4;
+                // The floor is passed separately: it is applied after the daylight
+                // scale, so 0% sun/moon brightness cannot zero it (see Prepare).
+                float ambientLevel = level;
+                // The same UO+ Sun/moon slider that drives classic canvas
+                // daylight also scales this target's ambient. 0% is true 0,
+                // 100% is unity, 200% is 2; additive lamp sprites are
+                // untouched. The procedural land shader also receives the
+                // slider, so 0% is black away from lamps; 200% can clip.
+                // Desktop gets the simulated day; the browser keeps the
+                // stored Sun / moon slider untouched (web is out of scope).
+                int ambientPercent = System.OperatingSystem.IsBrowser()
+                    ? (profile?.SpeedModeAmbientBrightness ?? 100)
+                    : GUO.Renderer.SpeedMode.Shadows.SunCycle.AmbientPercent(profile);
+                float daylight = ClassicDaylightMultiplier(ambientPercent);
+
+                // PORT DEVIATION (GUO): the target's geometry is retained in
+                // world-anchored pixels. Only a structural change rebuilds it:
+                // a new/missing target, a world-grid rebuild (content stamps or
+                // the slow force) or a zoom change. A camera move is just the
+                // item transform; light sources are the field texture, never
+                // the geometry.
+                float zoom = matrix.X.X > 0.01f ? matrix.X.X : 1f;
+                bool gridMoved = gridRebuilt
+                    || _rtLastGridW != _rtField.Width || _rtLastGridH != _rtField.Height
+                    || _rtLastOriginX != _rtField.OriginX || _rtLastOriginY != _rtField.OriginY;
+                bool geometryChanged = RealtimeGeometryNeedsBuild(
+                    _rtDrawn,
+                    gridRebuilt,
+                    gridMoved,
+                    Math.Abs(zoom - _rtLastZoom) > 0.0001f,
+                    _rtTarget.Texture == null);
+
+                // Field inputs: this frame's sources (sub-tile offsets and fade
+                // energies included), the ambient/daylight/soften values and
+                // the blocker grid. A changed field uploads this frame; an
+                // unchanged one is reused exactly, so an idle frame costs
+                // nothing. Web/mobile may defer a change, never a rebuild.
+                if (_rtLastSources.Length < _rtSources.Length)
+                {
+                    _rtLastSources = new RealtimeLightField.Source[_rtSources.Length];
+                }
+                // A render-thread GPU failure (no device, unsupported format,
+                // shader/buffer failure) must rebind the CPU field even when no
+                // input changed, so the target never keeps a stale GPU texture.
+                if (_rtGpuField != null && _rtGpuField.Failed && _rtFieldValid)
+                {
+                    _rtFieldValid = false;
+                }
+
+                bool fieldChanged = gridMoved || !_rtFieldValid
+                    || ambientLevel != _rtLastLevel
+                    || daylight != _rtLastDaylight
+                    || soften != _rtLastSoften
+                    || !SameRealtimeSources(sources,
+                        new ReadOnlySpan<RealtimeLightField.Source>(_rtLastSources, 0, _rtLastSourceCount));
+
+                // Desktop updates a changed field every frame. Only a
+                // throttled platform (web/mobile) may reuse it; a geometry
+                // rebuild never waits for the throttle.
+                long fieldNow = System.Diagnostics.Stopwatch.GetTimestamp();
+                bool throttled = RtThrottleField && _rtDrawn
+                    && fieldNow - _rtLastFieldTicks < RtFieldIntervalTicks;
+                bool updateField = RealtimeFieldNeedsUpdate(fieldChanged, geometryChanged, throttled);
+
+                // World-anchored geometry composes exactly like the world draw:
+                // screen = view * (world - offset).
+                Transform2D view = RealtimeLightTarget.AnchoredView(
+                    matrix, new Vector2(_offset.X, _offset.Y));
+
+                double fieldMs = 0, geometryMs = 0, viewMs = 0, uploadMs = 0, gpuMs = 0;
+                if (updateField)
+                {
+                    _rtLastFieldTicks = fieldNow;
+                    long f0 = RealtimeLightsDebug.Stamp();
+                    bool gpuActive = EnsureRealtimeGpuField();
+                    bool gpuBound = false;
+                    if (gpuActive)
+                    {
+                        // CPU prep only: reach maps (cache hits while walking),
+                        // ambient and source metadata. The fine sum/encode is
+                        // this frame's compute dispatch, run at FramePreDraw.
+                        _rtField.Prepare(ambientLevel, sources, daylight, soften, nightFloor);
+                        long u0 = RealtimeLightsDebug.Stamp();
+                        bool submitted = _rtGpuField.Submit(_rtField);
+                        uploadMs = RealtimeLightsDebug.Ms(u0, RealtimeLightsDebug.Stamp());
+                        gpuMs = _rtGpuField.LastDispatchMs;
+                        // A rejected submission must use the exact CPU field
+                        // this frame, never last frame's GPU texture.
+                        gpuBound = submitted && _rtGpuField.HasField(_rtField.FineWidth, _rtField.FineHeight);
+                        _rtGpuBoundLast = gpuBound;
+                    }
+                    else
+                    {
+                        _rtField.Compute(ambientLevel, sources, daylight, soften, nightFloor);
+                    }
+
+                    int bytes = _rtField.FineWidth * _rtField.FineHeight * 4;
+                    if (!gpuBound)
+                    {
+                        // First GPU frame, a grid resize, or the CPU fallback:
+                        // FillTexture also rebuilds the lazily-summed CPU field.
+                        if (_rtFieldBytes == null || _rtFieldBytes.Length != bytes) _rtFieldBytes = new byte[bytes];
+                        _rtField.FillTexture(_rtFieldBytes);
+                    }
+                    long f1 = RealtimeLightsDebug.Stamp();
+                    fieldMs = RealtimeLightsDebug.Ms(f0, f1);
+
+                    if (geometryChanged)
+                    {
+                        // Rebuild order: BeginGeometry -> SetField -> the
+                        // land/static walk -> End, which uploads once.
+                        long g0 = RealtimeLightsDebug.Stamp();
+                        _rtTarget.BeginGeometry(view, _rtField.Ambient);
+                        long g1 = RealtimeLightsDebug.Stamp();
+                        SetRealtimeField(gpuBound);
+                        long g2 = RealtimeLightsDebug.Stamp();
+                        DrawRealtimeGeometry(zoom);
+                        _rtTarget.End();
+                        long g3 = RealtimeLightsDebug.Stamp();
+                        fieldMs += RealtimeLightsDebug.Ms(g1, g2);
+                        geometryMs = RealtimeLightsDebug.Ms(g0, g1) + RealtimeLightsDebug.Ms(g2, g3);
+                    }
+                    else
+                    {
+                        long v0 = RealtimeLightsDebug.Stamp();
+                        _rtTarget.SetView(view, _rtField.Ambient);
+                        viewMs = RealtimeLightsDebug.Ms(v0, RealtimeLightsDebug.Stamp());
+                        long s0 = RealtimeLightsDebug.Stamp();
+                        SetRealtimeField(gpuBound);
+                        fieldMs += RealtimeLightsDebug.Ms(s0, RealtimeLightsDebug.Stamp());
+                    }
+
+                    _rtDrawn = true;
+                    _rtFieldValid = true;
+                    _rtLastLevel = ambientLevel;
+                    _rtLastDaylight = daylight;
+                    _rtLastSoften = soften;
+                    _rtLastSourceCount = sources.Length;
+                    sources.CopyTo(new Span<RealtimeLightField.Source>(_rtLastSources, 0, sources.Length));
+                    _rtLastGridW = _rtField.Width;
+                    _rtLastGridH = _rtField.Height;
+                    _rtLastOriginX = _rtField.OriginX;
+                    _rtLastOriginY = _rtField.OriginY;
+                    _rtLastZoom = zoom;
+                    if (geometryChanged) _rtGeometryBuilds++;
+                }
+                else
+                {
+                    // A throttled platform reuses the field, but the retained
+                    // geometry still moves with the camera.
+                    long v0 = RealtimeLightsDebug.Stamp();
+                    _rtTarget.SetView(view, _rtField.Ambient);
+                    viewMs = RealtimeLightsDebug.Ms(v0, RealtimeLightsDebug.Stamp());
+                }
+
+                // PORT DEVIATION (GUO): the field source (GPU compute or the CPU
+                // bytes) must not flip while its inputs stay the same, and a
+                // reach burst is a cache wipe, not the normal stale budget.
+                LightFrameTrace.FieldGpu(_rtGpuBoundLast, _rtGpuField?.Failed ?? false);
+                LightFrameTrace.Reach(_rtField.LastComputed, _rtField.CacheCount);
+                // The field's Ambient is the final value after daylight and the
+                // night floor; log it with the inputs that produced it.
+                LightFrameTrace.AmbientInputs("classic", nightFloor, ambientPercent,
+                    daylight, level, _rtField.Ambient);
+
+                RealtimeLightsDebug.Record(new RealtimeLightsDebug.Budget(
+                    _rtSourceCount, temporary, updateField ? _rtField.LastComputed : 0,
+                    RealtimeLightsDebug.Ms(t0, t1), fieldMs, geometryMs, viewMs, uploadMs, gpuMs));
+                double lightTotalMs = RealtimeLightsDebug.Ms(t0, t1);
+                if (lightTotalMs > 20)
+                {
+                    GUO.Utility.FrameWatch.Note(
+                        $"light field {_rtSourceCount} lights total={lightTotalMs:0}ms " +
+                        $"field={fieldMs:0}ms geometry={geometryMs:0}ms");
+                }
                 if (RealtimeLightsDebug.DumpDue())
                 {
                     RealtimeLightsDebug.WriteDump(RealtimeLightDump(sources));
@@ -226,13 +539,20 @@ namespace GUO.Game.Scenes
                 RealtimeLightTexture = _rtTarget.Texture;
                 renderTargets.LightOverride = RealtimeLightTexture;
                 renderTargets.LightOverrideAmbient = new Godot.Vector3(_rtField.Ambient.R, _rtField.Ambient.G, _rtField.Ambient.B);
+                if (RealtimeLightsDebug.SwapWatch && RealtimeLightTexture != null)
+                {
+                    RealtimeLightsDebug.NoteTexture((long)RealtimeLightTexture.GetInstanceId(),
+                        sources: fieldChanged, geometry: geometryChanged, origin: gridMoved);
+                }
 
                 if (Time.Ticks - _rtLogAt > 5000)
                 {
                     _rtLogAt = Time.Ticks;
                     string line = $"[realtime-lights] grid={_rtField.Width}x{_rtField.Height} lights={_rtSourceCount} " +
-                              $"computed={_rtField.LastComputed} cached={_rtField.CacheCount} " +
-                              $"quads={_rtTarget.LastQuads} sprites={_rtTarget.LastSprites} roofs={_rtRoofs} above={_rtAbove} darkQuads={_rtDarkQuads} faces={_rtWallFaces} fine={_rtField.FineScale} ambient={_rtField.Ambient}";
+                              $"computed={_rtField.LastComputed} evicted={_rtField.LastEvicted} cached={_rtField.CacheCount} " +
+                              $"quads={_rtTarget.LastQuads} sprites={_rtTarget.LastSprites} roofs={_rtRoofs} above={_rtAbove} darkQuads={_rtDarkQuads} faces={_rtWallFaces} fine={_rtField.FineScale} ambient={_rtField.Ambient} " +
+                              $"rebuild={(geometryChanged ? 1 : 0)} rebuilds={_rtGeometryBuilds} " +
+                              $"grid={RealtimeLightsDebug.Last.GridMs:0.00}ms field={RealtimeLightsDebug.Last.FieldMs:0.00}ms geometry={RealtimeLightsDebug.Last.GeometryMs:0.00}ms";
                     Log.Trace(line);
                     // The editor's World tab has no client log file: its console gets the line.
                     if (Engine.IsEditorHint()) GD.Print(line);
@@ -241,8 +561,22 @@ namespace GUO.Game.Scenes
             catch (Exception e)
             {
                 Log.Error($"[realtime-lights] frame failed, classic lighting this frame: {e.Message}");
-                renderTargets.LightOverride = null;
-                RealtimeLightTexture = null;
+                // PORT DEVIATION (GUO): never blank the light for a frame. The
+                // target keeps the last geometry it committed (BeginGeometry no
+                // longer clears the item; End does), so keep presenting it while
+                // the inputs that failed are retried next frame. Only a frame
+                // with no committed build at all falls back to classic.
+                _rtFieldValid = false;
+                if (_rtDrawn && _rtTarget is { IsBuilt: true })
+                {
+                    RealtimeLightTexture = _rtTarget.Texture;
+                    renderTargets.LightOverride = RealtimeLightTexture;
+                }
+                else
+                {
+                    renderTargets.LightOverride = null;
+                    RealtimeLightTexture = null;
+                }
             }
             finally
             {
@@ -250,6 +584,68 @@ namespace GUO.Game.Scenes
             _rtKeys.Clear();
                 _lightCount = 0;
             }
+        }
+
+        /// <summary>
+        /// ADR-0039 GPU field: create the pass once on a capable desktop. If it
+        /// cannot run, every field call stays on the exact CPU path; the reason
+        /// is logged once by the failed dispatch or here for web/mobile.
+        /// </summary>
+        private bool EnsureRealtimeGpuField()
+        {
+            if (_rtGpuTried) return _rtGpuField != null && !_rtGpuField.Failed;
+            _rtGpuTried = true;
+            if (!RealtimeLightFieldGpu.PlatformEligible || !RealtimeLightFieldGpu.DevicePresent
+                || RealtimeLightFieldGpu.ForceCpu)
+            {
+                if (!_rtGpuFallbackLogged)
+                {
+                    _rtGpuFallbackLogged = true;
+                    string line = RealtimeLightFieldGpu.ForceCpu
+                        ? "[realtime-lights] field compute=cpu (" + RealtimeLightFieldGpu.ForceCpuKey + ")"
+                        : "[realtime-lights] field compute=cpu (web/mobile or no RenderingDevice)";
+                    Log.Trace(line);
+                    GD.Print(line);
+                }
+
+                return false;
+            }
+
+            try
+            {
+                _rtGpuField = new RealtimeLightFieldGpu();
+            }
+            catch (Exception error)
+            {
+                _rtGpuField = null;
+                if (!_rtGpuFallbackLogged)
+                {
+                    _rtGpuFallbackLogged = true;
+                    string line = "[realtime-lights] field compute=cpu (GPU field setup failed: " + error.Message + ")";
+                    Log.Warn(line);
+                    GD.Print(line);
+                }
+
+                return false;
+            }
+
+            return true;
+        }
+
+        private static bool _rtGpuFallbackLogged;
+
+        /// <summary>Bind the GPU field texture, or the exact CPU bytes as the fallback.</summary>
+        private void SetRealtimeField(bool gpuBound)
+        {
+            if (gpuBound && _rtGpuField != null)
+            {
+                _rtTarget.SetFieldGpu(_rtGpuField.Texture, _rtField.OriginX, _rtField.OriginY,
+                    _rtField.Width, _rtField.Height, _rtField.RoofAmbient);
+                return;
+            }
+
+            _rtTarget.SetField(_rtFieldBytes, _rtField.FineWidth, _rtField.FineHeight,
+                _rtField.OriginX, _rtField.OriginY, _rtField.Width, _rtField.Height, _rtField.RoofAmbient);
         }
 
         /// <summary>
@@ -328,8 +724,8 @@ namespace GUO.Game.Scenes
             return Math.Max(personal, 32 - overall) * 0.03125f;
         }
 
-        /// <summary>Ground, blockers and roofs from the visible chunks (plus a margin).</summary>
-        private void BuildRealtimeGrid()
+        /// <summary>Ground, blockers and roofs from the visible chunks (plus a margin). True when it rebuilt.</summary>
+        private bool BuildRealtimeGrid()
         {
             int minCx = int.MaxValue, minCy = int.MaxValue, maxCx = int.MinValue, maxCy = int.MinValue;
             foreach (Chunk chunk in _visibleChunks)
@@ -339,12 +735,55 @@ namespace GUO.Game.Scenes
                 minCy = Math.Min(minCy, chunk.Y); maxCy = Math.Max(maxCy, chunk.Y);
             }
 
-            if (minCx == int.MaxValue) return;
+            if (minCx == int.MaxValue) return false;
 
             int originX = minCx * 8 - RtMargin;
             int originY = minCy * 8 - RtMargin;
             int width = Math.Min(RtMaxSide, (maxCx - minCx + 1) * 8 + RtMargin * 2);
             int height = Math.Min(RtMaxSide, (maxCy - minCy + 1) * 8 + RtMargin * 2);
+
+            // PORT DEVIATION (GUO): the walk below is the expensive half of the
+            // grid and it used to run every frame. Rebuild only when the
+            // loaded chunk content or the bounds changed, or the slow force
+            // fires. ObjectsVersion is deliberately not used: it bumps for
+            // every walking mobile, which rebuilt the grid and the retained
+            // geometry most frames while moving.
+            static ulong Mix(ulong h, int value) => unchecked((h ^ (uint)value) * 1099511628211UL);
+            ulong version = 14695981039346656037UL;
+            version = Mix(version, _world.MapIndex);
+            version = Mix(version, originX);
+            version = Mix(version, originY);
+            version = Mix(version, width);
+            version = Mix(version, height);
+            for (int cy = originY >> 3; cy <= (originY + height - 1) >> 3; cy++)
+            {
+                for (int cx = originX >> 3; cx <= (originX + width - 1) >> 3; cx++)
+                {
+                    Chunk chunk = _world.Map.GetChunk(cx * 8, cy * 8, false);
+                    if (chunk == null || chunk.IsDestroyed) continue;
+                    version = Mix(version, chunk.X);
+                    version = Mix(version, chunk.Y);
+                    version = Mix(version, chunk.Mesh.Land.ContentStamp);
+                    version = Mix(version, chunk.Mesh.Statics.ContentStamp);
+                }
+            }
+
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            bool forced = _rtGridVersion != ulong.MaxValue && now >= _rtNextGridForce;
+            if (!forced && version == _rtGridVersion
+                && _rtGridOriginX == originX && _rtGridOriginY == originY
+                && _rtGridW == width && _rtGridH == height)
+            {
+                return false;
+            }
+
+            _rtNextGridForce = now + RtGridForceTicks;
+            _rtGridVersion = version;
+            _rtGridOriginX = originX;
+            _rtGridOriginY = originY;
+            _rtGridW = width;
+            _rtGridH = height;
+
             _rtField.Begin(originX, originY, width, height);
 
             // The margin chunks are read straight from the map (loaded ones
@@ -360,6 +799,7 @@ namespace GUO.Game.Scenes
                     FillRealtimeChunk(chunk);
                 }
             }
+            return true;
         }
 
         private void FillRealtimeChunk(Chunk chunk)
@@ -436,17 +876,155 @@ namespace GUO.Game.Scenes
             }
         }
 
-        /// <summary>The land as quads, the tall statics as masked sprites, each pixel lit from the field at its world point.</summary>
-        private void DrawRealtimeGeometry(ref Transform2D matrix)
+        /// <summary>
+        /// The cursor-light point in tile units: the held hovered target's tile
+        /// plus its walking offset through the same isometric projection
+        /// RecordRealtimeLight uses. The pool follows the sprite's sub-tile
+        /// position instead of teleporting a whole tile.
+        ///
+        /// The hover pick is rebuilt during the render-list gather, not on every
+        /// drawn frame: FillGameObjectList reuses the list untouched while
+        /// nothing structural moves, and DrawWorld clears SelectedObject every
+        /// frame. A cached frame therefore reports no hovered object even while
+        /// the mouse sits on one. Treating that as "nothing hovered" removed the
+        /// light on the cached frames and put it back on the next gather — the
+        /// cursor light blinked at the gather rate whenever the mouse moved.
+        ///
+        /// Only a frame whose gather ran may change the decision. A held target
+        /// must be the pick for three frames before the light moves to it (the
+        /// gather clock, so a flip cannot alternate it), and a fresh null pick
+        /// must repeat before the target is let go, so one flaky pick cannot
+        /// blink the light. Moving onto empty ground still clears it.
+        /// </summary>
+        private bool TryRealtimeCursorPoint(out float x, out float y)
         {
-            _rtTarget.Begin(matrix, _rtField.Ambient);
-            int bytes = _rtField.FineWidth * _rtField.FineHeight * 4;
-            if (_rtFieldBytes == null || _rtFieldBytes.Length != bytes) _rtFieldBytes = new byte[bytes];
-            _rtField.FillTexture(_rtFieldBytes);
-            _rtTarget.SetField(_rtFieldBytes, _rtField.FineWidth, _rtField.FineHeight,
-                _rtField.OriginX, _rtField.OriginY, _rtField.Width, _rtField.Height, _rtField.RoofAmbient);
+            x = 0f;
+            y = 0f;
+            var self = _world?.Player;
+            if (self == null)
+            {
+                return false;
+            }
 
-            float zoom = matrix.X.X > 0.01f ? matrix.X.X : 1f;
+            ulong frame = Engine.GetProcessFrames();
+            // PORT DEVIATION (GUO): "not asked" is not "none". See the summary.
+            bool pickFresh = _gatherFrame == frame;
+            var hovered = pickFresh ? SelectedObject.Object as GameObject : null;
+            if (hovered != null && (Math.Abs(hovered.X - self.X) > 40 || Math.Abs(hovered.Y - self.Y) > 40))
+            {
+                hovered = null; // stale pick far from the player
+            }
+
+            bool present = _rtCursorHold.Update(pickFresh, hovered, frame, out bool accepted);
+            var target = present ? _rtCursorHold.Target as GameObject : null;
+            if (target != null && target.IsDestroyed)
+            {
+                _rtCursorHold.Reset();
+                target = null;
+            }
+
+            // The pick line is only meaningful when the pick was rebuilt; a
+            // cached frame would otherwise log raw=none every frame.
+            if (pickFresh) LightFrameTrace.CursorPick(hovered, target ?? self, accepted, frame, self);
+
+            if (target == null || ReferenceEquals(target, self))
+            {
+                x = self.X;
+                y = self.Y;
+                return true;
+            }
+
+            // PORT DEVIATION (GUO): follow the mouse, not just the hovered
+            // object's tile. The object's tile is the anchor; the mouse's
+            // screen offset from that object converts to sub-tile units
+            // (one tile is 22 px per axis, so the isometric inverse is
+            // (dx+dy)/44 and (dy-dx)/44). A one-pixel mouse move now moves
+            // the light instead of waiting for a tile snap.
+            GUO.Compat.Point mouse = Camera.MouseToWorldPosition();
+            float dx = mouse.X - target.RealScreenPosition.X;
+            float dy = mouse.Y - target.RealScreenPosition.Y;
+            x = target.X + (dx + dy) / 44f;
+            y = target.Y + (dy - dx) / 44f;
+            return true;
+        }
+
+        /// <summary>
+        /// One cursor-light update per frame, before either light path consumes
+        /// the sources. It used to live in both paths; a second call in the same
+        /// frame made the pick hysteresis count calls instead of frames.
+        /// </summary>
+        private void UpdateRealtimeCursorLight()
+        {
+            if (!(UseRealtimeLights || UseSpeedLights))
+            {
+                RealtimeLightEffects.ClearCursor();
+                LightFrameTrace.CursorSource(false, 0f, 0f, 0, 3, 0f);
+                return;
+            }
+
+            var profile = ProfileManager.CurrentProfile;
+            if (profile == null || !profile.CursorLight)
+            {
+                RealtimeLightEffects.ClearCursor();
+                LightFrameTrace.CursorSource(false, 0f, 0f, 0, 3, 0f);
+                return;
+            }
+
+            if (TryRealtimeCursorPoint(out float px, out float py)
+                && _rtCursorHold.Target is GameObject hovered
+                && !ReferenceEquals(hovered, _world.Player))
+            {
+                RealtimeLightEffects.SetCursor(px, py, 0, 3,
+                    new Color(1f, 0.94f, 0.82f), LightCurve.E, 0.9f);
+                LightFrameTrace.CursorSource(true, px, py, 0, 3, 0.9f);
+            }
+            else
+            {
+                // PORT DEVIATION (GUO): no cursor light over the player. It used
+                // to fall back to the player's tile, duplicating a held candle
+                // (or the player's own light) with a second source at the same
+                // tile — the two then alternated, which read as the cursor
+                // light flickering against the candle. The cursor light is for
+                // the hovered object only.
+                RealtimeLightEffects.ClearCursor();
+                LightFrameTrace.CursorSource(false, 0f, 0f, 0, 3, 0f);
+            }
+        }
+
+        /// <summary>
+        /// Whether two source spans are the same field input. Raw sub-tile
+        /// offsets and fade energies matter (the reach cache quantizes the
+        /// offset, but the falloff does not); the custom curve is shared by
+        /// reference from the profile table.
+        /// </summary>
+        private static bool SameRealtimeSources(
+            ReadOnlySpan<RealtimeLightField.Source> a, ReadOnlySpan<RealtimeLightField.Source> b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+            {
+                ref readonly var s = ref a[i];
+                ref readonly var t = ref b[i];
+                if (s.X != t.X || s.Y != t.Y || s.Z != t.Z || s.Radius != t.Radius
+                    || s.Curve != t.Curve || s.Energy != t.Energy || s.Id != t.Id
+                    || s.OffsetX != t.OffsetX || s.OffsetY != t.OffsetY
+                    || s.Color.R != t.Color.R || s.Color.G != t.Color.G || s.Color.B != t.Color.B
+                    || !ReferenceEquals(s.CustomCurve, t.CustomCurve))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// The land as world-anchored quads and the statics as masked sprites,
+        /// each pixel lit from the field at its world point. Called only on a
+        /// geometry rebuild: <see cref="RealtimeLightTarget.BeginGeometry"/>
+        /// has cleared the lists and the field is set.
+        /// </summary>
+        private void DrawRealtimeGeometry(float zoom)
+        {
             _rtSprites.Clear();
             _rtRoofs = 0;
             _rtAbove = 0;
@@ -469,10 +1047,10 @@ namespace GUO.Game.Scenes
                         {
                             if (obj is Land land)
                             {
-                                if (RealtimeLandVisible(land, zoom))
-                                {
-                                    AddRealtimeLand(land);
-                                }
+                                // Light-independent: the retained quads must
+                                // serve every frame until the next structural
+                                // change, so a light's reach cannot decide them.
+                                if (RealtimeLandVisible(land, zoom)) AddRealtimeLand(land);
                                 continue;
                             }
 
@@ -494,19 +1072,25 @@ namespace GUO.Game.Scenes
                 if (art.Texture == null) continue;
                 AddRealtimeSprite(obj, in art, ref statics[obj.Graphic]);
             }
-
-            _rtTarget.End();
         }
 
-        /// <summary>A land tile the light target can show. Generous: a hill's corners sit well above its tile's own Z.</summary>
+        /// <summary>
+        /// A land tile the retained target keeps. Generous, plus
+        /// <see cref="RtRetainMargin"/>: a hill's corners sit well above its
+        /// tile's own Z, and the quads must still cover the view after the
+        /// camera moves within the same visible chunk set.
+        /// </summary>
         private bool RealtimeLandVisible(Land land, float zoom)
         {
             int ly = ((land.X + land.Y) * 22 - (land.Z << 2)) - _offset.Y - 22;
             int lx = ((land.X - land.Y) * 22) - _offset.X - 22;
-            return ly >= -320 && ly <= _rtTarget.Height / zoom + 120 && lx >= -120 && lx <= _rtTarget.Width / zoom + 120;
+            return ly >= -(320 + RtRetainMargin)
+                && ly <= _rtTarget.Height / zoom + 120 + RtRetainMargin
+                && lx >= -(120 + RtRetainMargin)
+                && lx <= _rtTarget.Width / zoom + 120 + RtRetainMargin;
         }
 
-        /// <summary>Whether <paramref name="obj"/> gets a light sprite this frame (the pass's own filters).</summary>
+        /// <summary>Whether <paramref name="obj"/> gets a retained light sprite (the pass's own filters).</summary>
         private bool RealtimeSpriteCandidate(GameObject obj, float zoom, StaticTiles[] statics)
         {
             if (obj is not (Static or Multi or Item) || !obj.AllowedToDraw || obj.Z >= _maxZ)
@@ -518,11 +1102,6 @@ namespace GUO.Game.Scenes
             if (graphic >= statics.Length) return false;
             ref StaticTiles data = ref statics[graphic];
             if (_noDrawRoofs && data.IsRoof) return false;
-            // Flat pieces at ground level take the land's light
-            // (it is under them); an upper floor is drawn (it is
-            // cover) and takes its own light at its height.
-            bool flat = data.Height < 4 && !data.IsWall && !data.IsRoof && !data.IsFoliage;
-            if (flat && obj.Z < _rtField.GroundZ(obj.X, obj.Y) + RealtimeLightField.UpperFloorZ) return false;
 
             // Under drawn cover (a roof, an upper floor below the
             // view's cut) the world shows the cover, not what is
@@ -537,10 +1116,16 @@ namespace GUO.Game.Scenes
                 if (coverDrawn && obj.Z < coverZ) return false;
             }
 
-            // Only what the target can show.
+            // Light-independent: a retained sprite serves every frame until
+            // the next structural change, so a light's current reach cannot
+            // exclude it. The field shader decides the actual light per pixel;
+            // the ambient clear covers tiles outside every light.
+            // Only what the target can show, plus the retention margin.
             int sy = ((obj.X + obj.Y) * 22 - (obj.Z << 2)) - _offset.Y - 22;
             int sx = ((obj.X - obj.Y) * 22) - _offset.X - 22;
-            return !(sy < -220 || sy > _rtTarget.Height / zoom + 220 || sx < -220 || sx > _rtTarget.Width / zoom + 220);
+            int margin = 220 + RtRetainMargin;
+            return !(sy < -margin || sy > _rtTarget.Height / zoom + margin
+                || sx < -margin || sx > _rtTarget.Width / zoom + margin);
         }
 
         /// <summary>Where a wall face's light is read: this far in front of its line, in tiles (clear of the samples behind it).</summary>
@@ -557,8 +1142,10 @@ namespace GUO.Game.Scenes
         /// </summary>
         private void AddRealtimeSprite(GameObject obj, in SpriteInfo art, ref StaticTiles sdata)
         {
-            int sx = ((obj.X - obj.Y) * 22) - _offset.X - 22;
-            int sy = ((obj.X + obj.Y) * 22 - (obj.Z << 2)) - _offset.Y - 22;
+            // World-anchored pixels: the retained item transform applies the
+            // camera (view * (world - offset)), so no offset is subtracted here.
+            int sx = ((obj.X - obj.Y) * 22) - 22;
+            int sy = ((obj.X + obj.Y) * 22 - (obj.Z << 2)) - 22;
             int w = art.UV.Width, h = art.UV.Height;
             // DrawStatic's placement: centred on the tile, bottom at its base.
             int px = sx + 22 - (w >> 1);
@@ -575,15 +1162,17 @@ namespace GUO.Game.Scenes
             {
                 if (roof) _rtRoofs++;
                 else _rtAbove++;
-                Color flat = RealtimeLightTarget.Flat(_rtField.RoofAmbient);
+                Color flat = RealtimeLightTarget.Flat();
                 _rtTarget.AddSprite(new Rect2(px, py, w, h), art.Texture, source, flat, flat, flat, flat);
                 return;
             }
 
             WallFaces faces = sdata.IsWall || sdata.IsWindow || sdata.IsDoor ? WallFaces.For(obj.Graphic) : default;
+            bool flatGround = sdata.Height < 4 && !sdata.IsWall && !sdata.IsRoof && !sdata.IsFoliage;
             if (faces.Count == 0)
             {
-                AddRealtimeQuad(obj, art.Texture, source, px, py, sx, sy, 0, w, w, h, default, false);
+                AddRealtimeQuad(obj, art.Texture, source, px, py, sx, sy, 0, w, w, h,
+                    default, false, flatGround);
                 return;
             }
 
@@ -597,7 +1186,7 @@ namespace GUO.Game.Scenes
 
         /// <summary>Columns [from, to) of a sprite as one quad, each corner carrying its world point and height.</summary>
         private void AddRealtimeQuad(GameObject obj, Texture2D texture, Rect2 source, int px, int py, int sx, int sy,
-            int from, int to, int w, int h, in WallFaces.Face face, bool isFace)
+            int from, int to, int w, int h, in WallFaces.Face face, bool isFace, bool flatGround = false)
         {
             if (to <= from) return;
             float su = source.Size.X / w;
@@ -605,10 +1194,10 @@ namespace GUO.Game.Scenes
             var src = new Rect2(source.Position.X + from * su, source.Position.Y, (to - from) * su, source.Size.Y);
             float x0 = px + from - sx, x1 = px + to - sx, y0 = py - sy, y1 = py + h - sy;
             _rtTarget.AddSprite(rect, texture, src,
-                RealtimeVertex(obj, x0, y0, in face, isFace),
-                RealtimeVertex(obj, x1, y0, in face, isFace),
-                RealtimeVertex(obj, x1, y1, in face, isFace),
-                RealtimeVertex(obj, x0, y1, in face, isFace));
+                RealtimeVertex(obj, x0, y0, in face, isFace, flatGround),
+                RealtimeVertex(obj, x1, y0, in face, isFace, flatGround),
+                RealtimeVertex(obj, x1, y1, in face, isFace, flatGround),
+                RealtimeVertex(obj, x0, y1, in face, isFace, flatGround));
         }
 
         /// <summary>
@@ -616,8 +1205,10 @@ namespace GUO.Game.Scenes
         /// stands on and its height above that point's base. On a face the point
         /// is on the face's line, pushed <see cref="RtFaceFront"/> to the side the
         /// camera sees; off a face it is on the line across the tile's middle.
+        /// A flat ground static samples the field at its base plane, not up the
+        /// sprite's art height, so a cave floor is lit by the floor's light.
         /// </summary>
-        private Color RealtimeVertex(GameObject obj, float bx, float by, in WallFaces.Face face, bool isFace)
+        private Color RealtimeVertex(GameObject obj, float bx, float by, in WallFaces.Face face, bool isFace, bool flatGround = false)
         {
             // Box: top corner (22, 0) is world (x, y); X - 22 = 22 (dx - dy), Y = 22 (dx + dy).
             float across = (bx - 22f) / 22f;
@@ -626,7 +1217,8 @@ namespace GUO.Game.Scenes
             float lift = Math.Max(0, obj.Z - _rtField.GroundZ(obj.X, obj.Y)) * 4f;
             if (!isFace)
             {
-                return _rtTarget.At(obj.X + (1f + across) * 0.5f, obj.Y + (1f - across) * 0.5f, 44f - by + lift);
+                float height = flatGround ? lift : 44f - by + lift;
+                return _rtTarget.At(obj.X + (1f + across) * 0.5f, obj.Y + (1f - across) * 0.5f, height);
             }
 
             if (face.AlongX)
@@ -642,12 +1234,13 @@ namespace GUO.Game.Scenes
         private void AddRealtimeLand(Land land)
         {
             int x = land.X, y = land.Y;
-            int sx = ((x - y) * 22) - _offset.X - 22;
+            // World-anchored pixels (see AddRealtimeSprite).
+            int sx = ((x - y) * 22) - 22;
             Vector2 top, right, bottom, left;
             if (land.IsStretched)
             {
                 // The chunk mesh's stretched quad: corners at their own Z.
-                int y0 = ((x + y) * 22) - _offset.Y - 22;
+                int y0 = ((x + y) * 22) - 22;
                 top = new Vector2(sx + 22, y0 - land.YOffsets.Top);
                 right = new Vector2(sx + 44, y0 + 22 - land.YOffsets.Right);
                 left = new Vector2(sx, y0 + 22 - land.YOffsets.Left);
@@ -655,7 +1248,7 @@ namespace GUO.Game.Scenes
             }
             else
             {
-                int sy = ((x + y) * 22 - (land.Z << 2)) - _offset.Y - 22;
+                int sy = ((x + y) * 22 - (land.Z << 2)) - 22;
                 top = new Vector2(sx + 22, sy);
                 right = new Vector2(sx + 44, sy + 22);
                 bottom = new Vector2(sx + 22, sy + 44);

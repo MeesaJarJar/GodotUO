@@ -139,7 +139,7 @@ namespace GUO.Game.GameObjects
 
             if (!IsMulti && !IsCoin && Amount > 1 && ItemData.IsStackable)
             {
-                DrawStaticAnimated(batcher, graphic, posX - 5, posY - 5, hueVec, false, depth, false, ThemedVariant);
+                DrawStaticAnimated(batcher, graphic, posX - 5, posY - 5, hueVec, false, depth, ThemedVariant);
             }
 
             if (
@@ -151,7 +151,7 @@ namespace GUO.Game.GameObjects
                 hueVec.Z = 0.5f;
             }
 
-            DrawStaticAnimated(batcher, graphic, posX, posY, hueVec, false, depth, false, ThemedVariant);
+            DrawStaticAnimated(batcher, graphic, posX, posY, hueVec, false, depth, ThemedVariant);
 
             return true;
         }

@@ -10,6 +10,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using GUO.Assets;
 using GUO.Comfy;
+using GUO.Configuration;
+using GUO.Game.Data;
 using GUO.Game.GameObjects;
 using GUO.Game.Managers;
 using GUO.Game.Scenes;
@@ -59,13 +61,19 @@ namespace GUO.Game.UI.Gumps
         /// <summary>Live overlay yaw for a converted static (placer default).</summary>
         private const float PlaceYaw = 180f;
 
-        /// <summary>Fixed px/unit for every MoGe placement (the placer
-        /// default). One scale for all graphics: predictable, no per-art
-        /// fitting. Use Size (blob fattening) and Off X/Y to tune.</summary>
-        private const float FallbackScale = 44f;
+        /// <summary>Reference px/unit when a fit cannot be computed. MoGe
+        /// placements fit their own source art instead (see
+        /// <see cref="FitScaleToArt"/>): the fixed 44px/unit made a 2-unit
+        /// model 88px and its 3-sigma quads roughly 4x the native 70x60 art.
+        /// Use Size (blob fattening) and Off X/Y only to tune after the fit.</summary>
+        private const float FallbackScale = 22f;
+
+        /// <summary>One [moge] size line per created placement, not per frame.</summary>
+        private readonly HashSet<string> _mogeLogged = new(StringComparer.Ordinal);
 
         private readonly Checkbox _toggle;
         private readonly Checkbox _pinkToggle;
+        private readonly Checkbox _outlineToggle;
         private readonly Checkbox _mogeToggle;
         /// <summary>Master MoGe visibility: when false all MoGe splats hide
         /// (AllowedToDraw=false) and their hidden originals restore visible.
@@ -95,9 +103,10 @@ namespace GUO.Game.UI.Gumps
         private static long? _maxGaussians;
         private readonly ConcurrentQueue<string> _pending = new ConcurrentQueue<string>();
         private readonly ConcurrentQueue<PendingPlace> _placeQueue = new ConcurrentQueue<PendingPlace>();
-        /// <summary>Parsed PLY gaussian sets cached by graphic, so we never
-        /// re-parse the same PLY twice (skip rebake when nothing changed).</summary>
-        private readonly Dictionary<ushort, SplatSet> _splatSetCache = new();
+        /// <summary>Parsed PLY gaussian sets cached by PLY path, so we never
+        /// re-parse the same file twice. Keyed by path, not graphic: a PLY
+        /// baked from a different art crop is a different model.</summary>
+        private readonly Dictionary<string, SplatSet> _splatSetCache = new();
         // Last live placement: Offset Apply re-places this at the new
         // px,py (remove old key, place new) so the existing wall splat
         // visibly moves instead of staying stale.
@@ -132,9 +141,18 @@ namespace GUO.Game.UI.Gumps
         /// (1.0, 0.1, 0.8). Raw LOD, scale and offsets are untouched.</summary>
         private bool _pink;
 
-        /// <summary>Source PLY per moge chain name, so pink-off restores the
-        /// original colours by re-parsing (no stale cache).</summary>
-        private readonly Dictionary<string, string> _mogePlyByName = new(StringComparer.Ordinal);
+        /// <summary>Masked set per PLY (art mask + 3-sigma clamp applied
+        /// once), shared by every placement of that art: a bulk run of 1000
+        /// trees must not hold 1000 copies of the same 5k gaussians.</summary>
+        private readonly Dictionary<string, (SplatSet Set, float Scale, int Kept, int Dropped,
+            int Ex, int Ey, int Ew, int Eh, bool Masked)> _maskCache =
+            new(StringComparer.Ordinal);
+
+        /// <summary>Art rect + masked extent per chain name, for the debug
+        /// outline (one art is placed at many tiles).</summary>
+        private static readonly Dictionary<string, (int W, int H, int FullW, int FullH,
+            int CropX, int CropY, int Ex, int Ey, int Ew, int Eh)> _artRects =
+            new(StringComparer.Ordinal);
 
         /// <summary>Insertion order of live MoGe keys for oldest-first
         /// eviction when <see cref="MaxLiveMoge"/> is hit. Reopened gumps
@@ -144,8 +162,15 @@ namespace GUO.Game.UI.Gumps
         private sealed class MogeJob
         {
             public ushort Graphic;
+            /// <summary>Graphic whose art is actually drawn for the victim
+            /// (a stumped tree draws Constants.TREE_REPLACE_GRAPHIC).</summary>
+            public ushort ArtGraphic;
             public byte[] Png;
             public int ArtW, ArtH;
+            public int ArtFullW, ArtFullH, CropX, CropY;
+            public string ArtSource = "art-file";
+            /// <summary>ArtW x ArtH alpha of the tight crop (255 opaque).</summary>
+            public byte[] Alpha;
             public int X, Y, Z;
             public GameObject Victim;
         }
@@ -153,8 +178,12 @@ namespace GUO.Game.UI.Gumps
         private sealed class PendingPlace
         {
             public ushort Graphic;
+            public ushort ArtGraphic;
             public string Ply;
             public int ArtW, ArtH;
+            public int ArtFullW, ArtFullH, CropX, CropY;
+            public string ArtSource = "art-file";
+            public byte[] Alpha;
             public int X, Y, Z;
             public GameObject Victim;
         }
@@ -213,6 +242,19 @@ namespace GUO.Game.UI.Gumps
                 ApplyPinkToLive();
             };
             Add(_pinkToggle);
+
+            _outlineToggle = new Checkbox(0x00D2, 0x00D3, "Outline", 1, 0x0386, isunicode: true)
+            {
+                X = 180, Y = 64, IsChecked = SplatPlacement.ShowOutline
+            };
+            _outlineToggle.ValueChanged += (_, __) =>
+            {
+                SplatPlacement.ShowOutline = _outlineToggle.IsChecked;
+                Log(_outlineToggle.IsChecked
+                    ? "outline on: cyan art rect, magenta masked splat extent."
+                    : "outline off.");
+            };
+            Add(_outlineToggle);
 
             _mogeToggle = new Checkbox(0x00D2, 0x00D3, "Toggle Moge", 1, 0x0386, isunicode: true)
             {
@@ -344,6 +386,8 @@ namespace GUO.Game.UI.Gumps
                 PlaceConverted(p);
             }
 
+            LogDrawnSnapshot(Scene);
+
             // Worker lifecycle: reclaim completed runs (observe faults,
             // dispose CTS, null) so a finished Auto run does not look
             // "already running" and Select/restart works.
@@ -434,36 +478,73 @@ namespace GUO.Game.UI.Gumps
 
         private GameScene Scene => Client.Game.GetScene<GameScene>();
 
-        // Hot-pink DC triplets for (1.0, 0.1, 0.8) via the SH_C0 diffuse
-        // approximation (SplatBatcher: c = 0.5 + 0.2829 * dc), so the bake
-        // lands on hot pink after its Clamp01.
-        private const float PinkDc0 = 1.7674f;
-        private const float PinkDc1 = -1.4139f;
-        private const float PinkDc2 = 1.0604f;
+        private DateTime _drawnLogUtc = DateTime.MinValue;
+        private int _drawnLogLive = -1;
+        private int _drawnLogDrawn = -1;
 
         /// <summary>
-        /// Overrides every gaussian's DC colour with hot pink in place.
-        /// Scale, opacity, rotation and position are untouched, so raw LOD,
-        /// footprint and offsets are unchanged; only the baked colour changes.
+        /// Once a second and only when the numbers change: how many MoGe
+        /// placements exist, how many actually drew last frame, and the names
+        /// and object ids of the first few. Answers "there is a splat on
+        /// screen, why does the toggle report zero" without guessing.
         /// </summary>
-        private static void OverridePink(SplatSet set)
+        private void LogDrawnSnapshot(GameScene scene)
         {
-            SplatGaussian[] g = set.Gaussians;
-            for (int i = 0; i < g.Length; i++)
+            if (scene == null)
             {
-                g[i].Dc0 = PinkDc0;
-                g[i].Dc1 = PinkDc1;
-                g[i].Dc2 = PinkDc2;
+                return;
             }
+
+            DateTime now = DateTime.UtcNow;
+            if (now - _drawnLogUtc < TimeSpan.FromSeconds(1))
+            {
+                return;
+            }
+
+            _drawnLogUtc = now;
+            int live = 0, drawn = 0, hidden = 0;
+            var ids = new List<string>(4);
+            foreach (SplatObject so in scene.GetSplatObjectsSnapshot())
+            {
+                SplatPlacement pl = so?.Placement;
+                if (pl == null || !SplatObject.IsMogeRaw(pl))
+                {
+                    continue;
+                }
+
+                live++;
+                if (!so.AllowedToDraw)
+                {
+                    hidden++;
+                    continue;
+                }
+
+                if (so.LastDrawn > 0)
+                {
+                    drawn++;
+                    if (ids.Count < 4)
+                    {
+                        ids.Add($"{pl.Name}@{pl.X},{pl.Y},{pl.Z}");
+                    }
+                }
+            }
+
+            if (live == _drawnLogLive && drawn == _drawnLogDrawn)
+            {
+                return;
+            }
+
+            _drawnLogLive = live;
+            _drawnLogDrawn = drawn;
+            Godot.GD.Print($"[moge] drawn live={live} visible-drawn={drawn} hidden={hidden} "
+                + $"ids=[{string.Join(", ", ids)}]");
         }
 
         /// <summary>
-        /// Re-tints every live MoGe splat for the pink flag: pink-on applies
-        /// <see cref="OverridePink"/> to each distinct lod0 chain, pink-off
-        /// re-parses the recorded source PLY per chain name to restore the
-        /// original colours. Every touched object drops its baked mesh so the
-        /// next Draw re-runs BakeLevel with the new colours (colours live in
-        /// the baked mesh, not in per-frame state).
+        /// Toggles the pink debug tint on every live MoGe placement. The tint
+        /// is a bake input (<see cref="SplatPlacement.Pink"/>), not a change
+        /// to the gaussian data, so a chain shared by many tiles keeps its
+        /// colours and the drawn shape stays exactly the masked set.
         /// </summary>
         private void ApplyPinkToLive()
         {
@@ -475,83 +556,26 @@ namespace GUO.Game.UI.Gumps
             }
 
             int touched = 0;
-            int restored = 0;
-            var seen = new HashSet<SplatLodChain>();
+            int others = 0;
             try
             {
                 foreach (SplatObject so in scene.GetSplatObjectsSnapshot())
                 {
                     SplatPlacement pl = so?.Placement;
-                    if (pl?.Chain?.Levels == null || pl.Chain.Levels.Length == 0)
+                    if (pl == null)
                     {
                         continue;
                     }
 
                     if (!SplatObject.IsMogeRaw(pl))
                     {
+                        others++;
                         continue;
                     }
 
+                    pl.Pink = _pink;
+                    so.InvalidateBake();
                     touched++;
-                    SplatLodChain chain = pl.Chain;
-                    bool firstChain = seen.Add(chain);
-                    SplatSet lod0 = chain.Levels[0];
-                    if (lod0 == null)
-                    {
-                        continue;
-                    }
-
-                    if (_pink)
-                    {
-                        if (firstChain)
-                        {
-                            OverridePink(lod0);
-                        }
-                    }
-                    else if (firstChain)
-                    {
-                        // Restore original colours from the source PLY when
-                        // known (covers chains placed while pink was on).
-                        string key = pl.Name ?? "";
-                        string chainName = null;
-                        if (key.StartsWith("moge:", StringComparison.Ordinal))
-                        {
-                            // Live key shape: moge:{chain}:{x},{y},{z}.
-                            string rest = key.Substring(5);
-                            int cut = rest.LastIndexOf(':');
-                            chainName = cut > 0 ? rest.Substring(0, cut) : rest;
-                        }
-                        else
-                        {
-                            chainName = key;
-                        }
-
-                        if (chainName != null
-                            && _mogePlyByName.TryGetValue(chainName, out string ply)
-                            && !string.IsNullOrEmpty(ply) && File.Exists(ply))
-                        {
-                            try
-                            {
-                                SplatSet fresh = SplatPlyParser.Parse(ply);
-                                if (fresh.Gaussians.Length == lod0.Gaussians.Length)
-                                {
-                                    lod0.Gaussians = fresh.Gaussians;
-                                    restored++;
-                                }
-                            }
-                            catch
-                            {
-                            }
-                        }
-                    }
-
-                    try
-                    {
-                        so.InvalidateBake();
-                    }
-                    catch
-                    {
-                    }
                 }
             }
             catch (Exception ex)
@@ -560,7 +584,12 @@ namespace GUO.Game.UI.Gumps
                 return;
             }
 
-            Log(_pink ? $"pink on ({touched} live moge splats)." : $"pink off ({touched} live, {restored} restored).");
+            // Name the scene's other splats too: "0 live moge splats" next to
+            // a visible splat mass used to read as a contradiction when the
+            // mass was a non-moge placement (staged/skin).
+            string extra = others > 0 ? $", {others} non-moge splat(s) not tinted" : "";
+            Log(_pink ? $"pink on ({touched} live moge splats{extra})."
+                : $"pink off ({touched} live moge splats{extra}).");
         }
 
         /// <summary>
@@ -686,22 +715,53 @@ namespace GUO.Game.UI.Gumps
 
             int splats = 0;
             int victims = 0;
+            int lights = 0;
+            int visible = 0;
+            int others = 0;
             try
             {
                 foreach (SplatObject so in scene.GetSplatObjectsSnapshot())
                 {
                     SplatPlacement pl = so?.Placement;
-                    if (pl?.Chain?.Levels == null || pl.Chain.Levels.Length == 0)
+                    if (pl == null)
                     {
                         continue;
                     }
 
+                    // Count by kind, not by chain state: a live placement whose
+                    // chain was replaced (or is still being registered) is
+                    // still a splat on screen and must be hidden with the rest.
                     if (!SplatObject.IsMogeRaw(pl))
                     {
+                        others++;
                         continue;
                     }
 
                     splats++;
+                    if (so.AllowedToDraw)
+                    {
+                        visible++;
+                    }
+
+                    // A light emitter is never hidden. Placements from before
+                    // this rule (a cached PLY, an earlier session) may still
+                    // cover one: keep the splat hidden and the original drawn,
+                    // so the lamp keeps emitting in either light path.
+                    so.TryGetInteractionTarget(out GameObject lightVictim);
+                    if (IsLightEmitter(lightVictim))
+                    {
+                        LogSkipLight(pl.VictimGraphic != 0 ? pl.VictimGraphic : lightVictim.Graphic);
+                        so.AllowedToDraw = false;
+                        if (!lightVictim.AllowedToDraw)
+                        {
+                            lightVictim.AllowedToDraw = true;
+                            DirtyAt(lightVictim.X, lightVictim.Y);
+                        }
+
+                        lights++;
+                        continue;
+                    }
+
                     if (!on)
                     {
                         so.AllowedToDraw = false;
@@ -795,15 +855,21 @@ namespace GUO.Game.UI.Gumps
                 return;
             }
 
-            Log(on ? $"moge on ({splats} moge splats, {victims} originals hidden)."
-                : $"moge off ({splats} moge splats hidden, {victims} originals restored).");
+            Log(on
+                ? $"moge on ({splats} moge splats, {victims} originals hidden"
+                  + (lights > 0 ? $", {lights} light source(s) kept" : "")
+                  + (others > 0 ? $"; {others} non-moge splat(s) untouched" : "") + ")."
+                : $"moge off ({splats} moge splats hidden (was {visible} visible), "
+                  + $"{victims} originals restored"
+                  + (others > 0 ? $"; {others} non-moge splat(s) left" : "") + ").");
         }
 
         private void DirtyAt(int x, int y)
         {
             try
             {
-                World.Map.GetChunk(x, y, false)?.Mesh.IsDirty = true;
+                var chunk = World.Map.GetChunk(x, y, false);
+                if (chunk != null) { chunk.Mesh.IsDirty = true; }
             }
             catch
             {
@@ -1099,6 +1165,407 @@ namespace GUO.Game.UI.Gumps
         /// the world object shows the MoGe art. Best-effort stage save when
         /// GUO_SPLAT_STAGE points at a manifest.
         /// </summary>
+        /// <summary>
+        /// The graphic whose art the world draws for this object. A tree
+        /// static is drawn as the stump entry when the profile asks for
+        /// stumps (StaticView.Draw substitutes Constants.TREE_REPLACE_GRAPHIC,
+        /// and the meshed sort does the same), so MoGe must bake that entry,
+        /// not the 45x400 tree it stands for.
+        /// </summary>
+        private static ushort DrawnGraphic(GameObject obj)
+        {
+            ushort graphic = obj.Graphic;
+            if (obj is Static
+                && ProfileManager.CurrentProfile?.TreeToStumps == true
+                && StaticFilters.IsTree(graphic, out _))
+            {
+                return Constants.TREE_REPLACE_GRAPHIC;
+            }
+
+            return graphic;
+        }
+
+        /// <summary>
+        /// Graphics already announced as light emitters (one line each).
+        /// </summary>
+        private static readonly HashSet<ushort> _lightSkipLogged = new();
+
+        /// <summary>
+        /// True when the object itself emits light (its tiledata IsLight).
+        /// MoGe hides the original it replaces, and a light is offered by the
+        /// drawn object in the classic light pass, so a lamp must never be
+        /// replaced: the splat is skipped and the original keeps drawing. Multi
+        /// components are ordinary multis here, so a lamp component is caught
+        /// the same way.
+        /// </summary>
+        private static bool IsLightEmitter(GameObject o) => o switch
+        {
+            Static s => s.ItemData.IsLight,
+            Multi m => m.ItemData.IsLight,
+            Item i => i.ItemData.IsLight || i.LightID != 0,
+            _ => false,
+        };
+
+        /// <summary>Percent of the tight art rect that is actually opaque
+        /// (the same alpha the placement mask tests).</summary>
+        private static int ArtOpaquePercent(ComfyClient.ArtShot shot)
+        {
+            byte[] alpha = shot?.TightAlpha;
+            if (alpha == null || alpha.Length == 0)
+            {
+                return 0;
+            }
+
+            int opaque = 0;
+            for (int i = 0; i < alpha.Length; i++)
+            {
+                if (alpha[i] != 0)
+                {
+                    opaque++;
+                }
+            }
+
+            return (int)((long)opaque * 100 / alpha.Length);
+        }
+
+        private void LogSkipLight(ushort graphic)
+        {
+            if (_lightSkipLogged.Add(graphic))
+            {
+                string line = $"[moge] skip light 0x{graphic:X4} (kept original draw and light)";
+                Log(line);
+                Godot.GD.Print(line);
+            }
+        }
+
+        /// <summary>
+        /// Native art pixels to world pixels for the drawn object, read from
+        /// the renderer's packed uv. A static and a multi component are drawn
+        /// 1:1 (StaticView.Draw passes Vector2.One; View.DrawStatic maps the
+        /// art rect to a rect of the same pixel size, and MultiView adds
+        /// offsets only), so native art answers 1. Reading the uv instead of
+        /// assuming it follows a mounted art set or a static whose drawn art
+        /// differs from the file entry.
+        /// </summary>
+        private static float WorldArtScale(ushort graphic, bool isLand, int artW, int artH,
+            out string note)
+        {
+            note = "native 1:1";
+            if (artW <= 0 || artH <= 0)
+            {
+                return 1f;
+            }
+
+            try
+            {
+                SpriteInfo info = isLand
+                    ? Client.Game.UO.Arts.GetLand(graphic)
+                    : Client.Game.UO.Arts.GetArt(graphic);
+                if (info.Texture != null && info.UV.Width > 0 && info.UV.Height > 0)
+                {
+                    note = $"uv {info.UV.Width}x{info.UV.Height}";
+                    // One uniform scale; the sprite is never letterboxed.
+                    return Math.Min((float)info.UV.Width / artW,
+                                    (float)info.UV.Height / artH);
+                }
+            }
+            catch
+            {
+            }
+
+            return 1f;
+        }
+
+        /// <summary>
+        /// Fits the MoGe model's actual drawn 3-sigma quads to the source art
+        /// rect. The fixed 44px/unit scale was a 2-unit reference footprint:
+        /// for a 70x60 art the gaussian quads covered ~4x the art. This walks
+        /// the exact screen ellipses at scale 1 and returns the largest uniform
+        /// scale whose 3-sigma extents fit the native width and height.
+        /// </summary>
+        private static float FitScaleToArt(SplatSet set, int artW, int artH,
+            out float screenW, out float screenH)
+        {
+            screenW = screenH = 0f;
+            if (set == null || set.Gaussians.Length == 0 || artW <= 0 || artH <= 0)
+            {
+                return FallbackScale;
+            }
+
+            double yaw = PlaceYaw * Math.PI / 180.0;
+            float cyw = (float)Math.Cos(yaw), syw = (float)Math.Sin(yaw);
+            float x0 = float.MaxValue, y0 = float.MaxValue;
+            float x1 = float.MinValue, y1 = float.MinValue;
+            bool any = false;
+            SplatGaussian[] gaussians = set.Gaussians;
+            for (int i = 0; i < gaussians.Length; i++)
+            {
+                SplatGaussian g = gaussians[i];
+                if (!SplatBatcher.ScreenEllipse(1f, cyw, syw, g.X, g.Y, g.Z, g,
+                        out float rx, out float ry, out float cosA, out float sinA))
+                {
+                    continue;
+                }
+
+                SplatBatcher.IsoPoint(1f, PlaceYaw, g.X, g.Y, g.Z, out float px, out float py);
+                float exx = cosA * rx, exy = sinA * rx;
+                float eyx = -sinA * ry, eyy = cosA * ry;
+                float halfX = Math.Abs(exx) + Math.Abs(eyx);
+                float halfY = Math.Abs(exy) + Math.Abs(eyy);
+                if (px - halfX < x0) x0 = px - halfX;
+                if (px + halfX > x1) x1 = px + halfX;
+                if (py - halfY < y0) y0 = py - halfY;
+                if (py + halfY > y1) y1 = py + halfY;
+                any = true;
+            }
+
+            if (!any)
+            {
+                return FallbackScale;
+            }
+
+            screenW = x1 - x0;
+            screenH = y1 - y0;
+            if (!(screenW > 1e-4f) || !(screenH > 1e-4f))
+            {
+                return FallbackScale;
+            }
+
+            return Math.Min(artW / screenW, artH / screenH);
+        }
+
+        /// <summary>
+        /// Steps from each art pixel to the nearest transparent one (or to the
+        /// crop's own edge, which is where the sprite stops). Used to keep a
+        /// gaussian's 3-sigma footprint inside the visible art.
+        /// </summary>
+        private static int[] DistanceToTransparent(byte[] alpha, int w, int h)
+        {
+            int n = w * h;
+            int[] dist = new int[n];
+            var queue = new Queue<int>(n / 4);
+            for (int i = 0; i < n; i++)
+            {
+                int x = i % w, y = i / w;
+                if (alpha[i] == 0 || x == 0 || y == 0 || x == w - 1 || y == h - 1)
+                {
+                    dist[i] = 1;
+                    queue.Enqueue(i);
+                }
+                else
+                {
+                    dist[i] = int.MaxValue;
+                }
+            }
+
+            while (queue.Count > 0)
+            {
+                int i = queue.Dequeue();
+                int nd = dist[i] + 1;
+                int x = i % w, y = i / w;
+                for (int oy = -1; oy <= 1; oy++)
+                {
+                    int ny = y + oy;
+                    if (ny < 0 || ny >= h)
+                    {
+                        continue;
+                    }
+
+                    for (int ox = -1; ox <= 1; ox++)
+                    {
+                        int nx = x + ox;
+                        if ((ox == 0 && oy == 0) || nx < 0 || nx >= w)
+                        {
+                            continue;
+                        }
+
+                        int j = ny * w + nx;
+                        if (dist[j] > nd)
+                        {
+                            dist[j] = nd;
+                            queue.Enqueue(j);
+                        }
+                    }
+                }
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                if (dist[i] == int.MaxValue)
+                {
+                    dist[i] = 1;
+                }
+            }
+
+            return dist;
+        }
+
+        /// <summary>Mask coverage in a 3x3 window, 0..1.</summary>
+        private static float MaskCoverage(byte[] alpha, int w, int h, int cx, int cy)
+        {
+            int sum = 0, n = 0;
+            for (int y = cy - 1; y <= cy + 1; y++)
+            {
+                if (y < 0 || y >= h)
+                {
+                    continue;
+                }
+
+                for (int x = cx - 1; x <= cx + 1; x++)
+                {
+                    if (x < 0 || x >= w)
+                    {
+                        continue;
+                    }
+
+                    sum += alpha[y * w + x];
+                    n++;
+                }
+            }
+
+            return n == 0 ? 0f : sum / (255f * n);
+        }
+
+        /// <summary>
+        /// The model restricted to the art's visible pixels: gaussians whose
+        /// centre falls on transparent art are dropped, rim ones are faded by
+        /// the local mask coverage, and every kept gaussian's sigmas are
+        /// shrunk until its 3-sigma footprint fits inside the opaque region.
+        /// Returns <paramref name="src"/> unchanged when nothing survives (the
+        /// caller then reports mask=off rather than hiding the placement).
+        /// </summary>
+        private static SplatSet MaskToArt(SplatSet src, byte[] alpha, int artW, int artH,
+            float placeScale, float screenCx, float screenCy,
+            out int kept, out int dropped, out int extentX, out int extentY,
+            out int extentW, out int extentH)
+        {
+            kept = dropped = 0;
+            extentX = extentY = 0;
+            extentW = Math.Max(1, artW);
+            extentH = Math.Max(1, artH);
+            if (src == null || src.Gaussians.Length == 0 || alpha == null
+                || alpha.Length < artW * artH || artW <= 1 || artH <= 1)
+            {
+                return src;
+            }
+
+            int[] dist = DistanceToTransparent(alpha, artW, artH);
+            var keep = new List<SplatGaussian>(src.Gaussians.Length);
+            float minU = float.MaxValue, minV = float.MaxValue;
+            float maxU = float.MinValue, maxV = float.MinValue;
+            float mass = 0f;
+            SplatGaussian[] gaussians = src.Gaussians;
+            for (int i = 0; i < gaussians.Length; i++)
+            {
+                SplatGaussian g = gaussians[i];
+                SplatBatcher.IsoPoint(placeScale, PlaceYaw, g.X, g.Y, g.Z,
+                    out float sx, out float sy);
+                float u = artW * 0.5f + (sx - screenCx);
+                float v = artH * 0.5f + (sy - screenCy);
+                int iu = (int)MathF.Round(u), iv = (int)MathF.Round(v);
+                if (iu < 0 || iv < 0 || iu >= artW || iv >= artH)
+                {
+                    dropped++;
+                    continue;
+                }
+
+                // Centre on transparent art: the gaussian is MoGe filling
+                // padding (the tool's mask is at infer resolution, so its
+                // edge is a model pixel wide). Drop it.
+                if (alpha[iv * artW + iu] == 0)
+                {
+                    dropped++;
+                    continue;
+                }
+
+                float cover = MaskCoverage(alpha, artW, artH, iu, iv);
+
+                // Fade the rim instead of popping it. The bake draws
+                // sigmoid(opacity), so scale that by the mask coverage.
+                if (cover < 0.995f)
+                {
+                    float a = Math.Min(0.995f, Math.Max(0.004f,
+                        1f / (1f + MathF.Exp(-g.Opacity)) * cover));
+                    g.Opacity = MathF.Log(a / (1f - a));
+                }
+
+                // Keep the 3-sigma footprint inside the visible art.
+                float sigma = Math.Max(g.Scale0, Math.Max(g.Scale1, g.Scale2));
+                float r3 = 3f * sigma * placeScale;
+                int d = dist[iv * artW + iu];
+                if (r3 > 0.05f && d > 0 && r3 > d)
+                {
+                    float k = Math.Max(0.15f, d / r3);
+                    g.Scale0 *= k;
+                    g.Scale1 *= k;
+                    g.Scale2 *= k;
+                    r3 *= k;
+                }
+
+                keep.Add(g);
+                kept++;
+                mass += 1f / (1f + MathF.Exp(-g.Opacity));
+                if (u - r3 < minU) minU = u - r3;
+                if (u + r3 > maxU) maxU = u + r3;
+                if (v - r3 < minV) minV = v - r3;
+                if (v + r3 > maxV) maxV = v + r3;
+            }
+
+            if (kept == 0)
+            {
+                return src;
+            }
+
+            var set = new SplatSet
+            {
+                Gaussians = keep.ToArray(),
+                OpacityMass = mass,
+            };
+            var min = new Godot.Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+            var max = new Godot.Vector3(float.MinValue, float.MinValue, float.MinValue);
+            for (int i = 0; i < set.Gaussians.Length; i++)
+            {
+                SplatGaussian g = set.Gaussians[i];
+                if (g.X < min.X) min.X = g.X;
+                if (g.X > max.X) max.X = g.X;
+                if (g.Y < min.Y) min.Y = g.Y;
+                if (g.Y > max.Y) max.Y = g.Y;
+                if (g.Z < min.Z) min.Z = g.Z;
+                if (g.Z > max.Z) max.Z = g.Z;
+            }
+
+            set.BoundsMin = min;
+            set.BoundsMax = max;
+            int x0 = (int)MathF.Floor(Math.Max(0f, minU));
+            int y0 = (int)MathF.Floor(Math.Max(0f, minV));
+            int x1 = (int)MathF.Ceiling(Math.Min(artW - 1f, maxU));
+            int y1 = (int)MathF.Ceiling(Math.Min(artH - 1f, maxV));
+            extentX = Math.Min(x0, artW - 1);
+            extentY = Math.Min(y0, artH - 1);
+            extentW = Math.Max(1, Math.Min(artW - extentX, x1 - extentX + 1));
+            extentH = Math.Max(1, Math.Min(artH - extentY, y1 - extentY + 1));
+            return set;
+        }
+
+        /// <summary>Copies the remembered art rect onto a freshly placed
+        /// splat object (the same chain is placed at every matching tile) and
+        /// applies the current pink debug state.</summary>
+        private void ApplyArtRect(GameScene scene, string key, string name)
+        {
+            if (scene == null)
+            {
+                return;
+            }
+
+            if (_artRects.TryGetValue(name, out var r))
+            {
+                scene.SetSplatArtRect(key, r.W, r.H, r.FullW, r.FullH, r.CropX, r.CropY,
+                    r.Ex, r.Ey, r.Ew, r.Eh);
+            }
+
+            scene.SetSplatPink(key, _pink);
+        }
+
         private void PlaceConverted(PendingPlace p)
         {
             if (IsDisposed || p == null || string.IsNullOrEmpty(p.Ply) || !File.Exists(p.Ply))
@@ -1106,13 +1573,22 @@ namespace GUO.Game.UI.Gumps
                 return;
             }
 
+            // Never hide a light emitter, even for a PLY baked before this
+            // rule existed: the original keeps drawing (and emitting) and the
+            // splat is skipped for that object.
+            if (p.Victim != null && !p.Victim.IsDestroyed && IsLightEmitter(p.Victim))
+            {
+                LogSkipLight(p.Graphic);
+                return;
+            }
+
             string name = $"moge_{p.Graphic:X4}";
             SplatSet set0;
-            // Skip rebake: if we already parsed this graphic's PLY, reuse it
+            // Skip rebake: if we already parsed this exact PLY, reuse it
             // instead of re-reading and re-parsing from disk.
             lock (_splatSetCache)
             {
-                if (!_splatSetCache.TryGetValue(p.Graphic, out set0))
+                if (!_splatSetCache.TryGetValue(p.Ply, out set0))
                 {
                     try
                     {
@@ -1123,7 +1599,7 @@ namespace GUO.Game.UI.Gumps
                         Log($"0x{p.Graphic:X4}: unparsable PLY: {ex.Message}");
                         return;
                     }
-                    _splatSetCache[p.Graphic] = set0;
+                    _splatSetCache[p.Ply] = set0;
                 }
             }
 
@@ -1133,39 +1609,118 @@ namespace GUO.Game.UI.Gumps
                 return;
             }
 
-            // Remember the source PLY per chain name so pink-off restores
-            // original colours by re-parsing (placed-while-pink chains have
-            // no in-memory original to restore from).
-            _mogePlyByName[name] = p.Ply;
-            if (_pink)
+            // Fit the model's 3-sigma quads to the native art rect, then
+            // anchor the PLY centroid on the sprite centre: sprite centre in
+            // tile-relative pixels is (22, 44-H/2) (View.DrawStatic:
+            // x -= W/2-22, y -= H-44); the centroid projects through IsoPoint
+            // at yaw=180. Use Off X/Y only for fine nudges.
+            int fullWpx = p.ArtFullW > 0 ? p.ArtFullW : p.ArtW;
+            int fullHpx = p.ArtFullH > 0 ? p.ArtFullH : p.ArtH;
+            ushort drawn = p.ArtGraphic != 0 ? p.ArtGraphic : p.Graphic;
+            float worldScale = WorldArtScale(drawn, p.Victim is Land, fullWpx, fullHpx,
+                out string scaleNote);
+            int fitW = Math.Max(1, (int)Math.Round(p.ArtW * worldScale));
+            int fitH = Math.Max(1, (int)Math.Round(p.ArtH * worldScale));
+
+            // Mask the model to the art's visible pixels. The tool already
+            // drops alpha-empty pixels, but at its infer resolution (256 on
+            // the long side), and the model's own bbox can include background
+            // the art leaves transparent (a sparse sprite in a big frame), so
+            // its silhouette does not necessarily match the art's. Mask
+            // first, then fit what survives; two passes because dropping
+            // gaussians moves the fitted extents, which moves the art-pixel
+            // map. Everything maps through the same yaw/scale/centroid the
+            // placement uses and tests the art's own alpha.
+            SplatSet placed = set0;
+            float placeScale = FitScaleToArt(placed, fitW, fitH, out _, out _);
+            int kept = set0.Gaussians.Length;
+            int dropped = 0;
+            int exX = 0, exY = 0, exW = p.ArtW, exH = p.ArtH;
+            bool masked = p.Alpha != null && p.Alpha.Length >= p.ArtW * p.ArtH
+                && p.ArtW > 1 && p.ArtH > 1;
+            if (!masked)
             {
-                OverridePink(set0);
+                // No alpha crop (or a 1-pixel axis): nothing to test against.
+            }
+            else if (_maskCache.TryGetValue(p.Ply, out var cached))
+            {
+                (placed, placeScale, kept, dropped, exX, exY, exW, exH, masked) = cached;
+            }
+            else
+            {
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    float bcx = (placed.BoundsMin.X + placed.BoundsMax.X) * 0.5f;
+                    float bcy = (placed.BoundsMin.Y + placed.BoundsMax.Y) * 0.5f;
+                    float bcz = (placed.BoundsMin.Z + placed.BoundsMax.Z) * 0.5f;
+                    float scx = placeScale * (-bcx + bcz);
+                    float scy = placeScale * (-bcx - bcy - bcz);
+                    SplatSet next = MaskToArt(set0, p.Alpha, p.ArtW, p.ArtH, placeScale,
+                        scx, scy, out kept, out dropped, out exX, out exY, out exW, out exH);
+                    if (ReferenceEquals(next, set0))
+                    {
+                        // Nothing landed on the art (bad map or an empty
+                        // mask): leave the model whole rather than hide it.
+                        placed = set0;
+                        masked = false;
+                        kept = set0.Gaussians.Length;
+                        dropped = 0;
+                        break;
+                    }
+
+                    placed = next;
+                    placeScale = FitScaleToArt(placed, fitW, fitH, out _, out _);
+                }
+
+                if (!masked)
+                {
+                    kept = placed.Gaussians.Length;
+                    dropped = 0;
+                }
+
+                _maskCache[p.Ply] = (placed, placeScale, kept, dropped, exX, exY, exW, exH, masked);
             }
 
             // Raw-only (approved): single-level chain with lod0 only. The tool
             // still writes _lod1/_lod2 beside the out PLY, but MoGe
             // placements never register them, so zoom cannot switch levels.
-            var levels = new List<SplatSet> { set0 };
+            var levels = new List<SplatSet> { placed };
 
             var chain = new SplatLodChain
             {
                 Levels = levels.ToArray(),
-                BoundsMin = set0.BoundsMin,
-                BoundsMax = set0.BoundsMax,
+                BoundsMin = placed.BoundsMin,
+                BoundsMax = placed.BoundsMax,
             };
-            // Fixed scale for every placement (predictable, no per-art
-            // fitting). Anchor aligns the PLY centroid with the sprite
-            // center: sprite center in tile-relative pixels is (22, 44-H/2)
-            // (View.DrawStatic: x -= W/2-22, y -= H-44); the centroid
-            // projects through IsoPoint at yaw=180. Tune with Off X/Y.
-            float placeScale = FallbackScale;
-            float centX = (set0.BoundsMin.X + set0.BoundsMax.X) * 0.5f;
-            float centY = (set0.BoundsMin.Y + set0.BoundsMax.Y) * 0.5f;
-            float centZ = (set0.BoundsMin.Z + set0.BoundsMax.Z) * 0.5f;
+            placeScale = FitScaleToArt(placed, fitW, fitH,
+                out float screenW, out float screenH);
+            if (_mogeLogged.Add(name))
+            {
+                string artOf = drawn != p.Graphic ? $", artOf=0x{drawn:X4}" : "";
+                Log($"[moge] art={p.ArtW}x{p.ArtH} opaque={p.ArtW}x{p.ArtH} " +
+                    $"mask={(masked ? "on" : "off")} kept={kept}/{set0.Gaussians.Length} " +
+                    $"dropped={dropped} dest={screenW * placeScale:0}x{screenH * placeScale:0} " +
+                    $"(full {fullWpx}x{fullHpx}, crop {p.CropX},{p.CropY}, " +
+                    $"bounds {p.CropX},{p.CropY}..{p.CropX + p.ArtW - 1},{p.CropY + p.ArtH - 1}, " +
+                    $"src={p.ArtSource}{artOf}) " +
+                    $"worldScale={worldScale:0.###} ({scaleNote}) source=generated");
+            }
+            float centX = (placed.BoundsMin.X + placed.BoundsMax.X) * 0.5f;
+            float centY = (placed.BoundsMin.Y + placed.BoundsMax.Y) * 0.5f;
+            float centZ = (placed.BoundsMin.Z + placed.BoundsMax.Z) * 0.5f;
             float screenCx = placeScale * (-centX + centZ); // IsoPoint, yaw=180
             float screenCy = placeScale * (-centX - centY - centZ);
-            float offsetPxX = 22f - screenCx;     // sprite center X - centroid screen X
-            float offsetPxY = (44f - p.ArtH * 0.5f) - screenCy; // sprite center Y - centroid screen Y
+            // The art entry can carry transparent padding around the drawn
+            // sprite; the visible sprite is p.ArtW x p.ArtH at (p.CropX,
+            // p.CropY) inside the full p.ArtFullW x p.ArtFullH. Align the
+            // splat centroid with that visible rect's centre in world pixels,
+            // not the padded entry's.
+            float fullW = fullWpx;
+            float fullH = fullHpx;
+            float artCenterX = 22f + (p.CropX + p.ArtW * 0.5f - fullW * 0.5f) * worldScale;
+            float artCenterY = 44f + (p.CropY + p.ArtH * 0.5f - fullH) * worldScale;
+            float offsetPxX = artCenterX - screenCx;   // visible art centre X - centroid
+            float offsetPxY = artCenterY - screenCy;   // visible art centre Y - centroid
             float adx = (offsetPxX / 22f + offsetPxY / 22f) * 0.5f;
             float ady = (offsetPxY / 22f - offsetPxX / 22f) * 0.5f;
             _offsetX = Math.Max(-2f, Math.Min(2f, adx));
@@ -1180,7 +1735,7 @@ namespace GUO.Game.UI.Gumps
             {
             }
 
-            Log($"0x{p.Graphic:X4}: scale {placeScale:0.#}, offset {_offsetX:0.##},{_offsetY:0.##} ({set0.Gaussians.Length} gaussians, art {p.ArtW}x{p.ArtH}).");
+            Log($"0x{p.Graphic:X4}: scale {placeScale:0.#}, offset {_offsetX:0.##},{_offsetY:0.##} ({placed.Gaussians.Length} gaussians, art {p.ArtW}x{p.ArtH}).");
 
             SplatStage.Register(name, chain, placeScale);
             GameScene scene = Scene;
@@ -1221,11 +1776,15 @@ namespace GUO.Game.UI.Gumps
 
             float sizeMult = CurrentSizeMult();
             float minAlpha = CurrentMinAlpha();
+            _artRects[name] = (p.ArtW, p.ArtH, fullWpx, fullHpx, p.CropX, p.CropY,
+                exX, exY, exW, exH);
             if (scene == null || !scene.PlaceSplat(key, name, px, py, baseZ, placeScale, PlaceYaw, p.Victim, _offsetX, _offsetY, sizeMult, minAlpha))
             {
                 Log($"0x{p.Graphic:X4}: place failed.");
                 return;
             }
+
+            ApplyArtRect(scene, key, name);
 
             _lastGraphic = p.Graphic;
             _lastTX = p.X;
@@ -1253,7 +1812,8 @@ namespace GUO.Game.UI.Gumps
                     p.Victim.AllowedToDraw = false;
                     try
                     {
-                        World.Map.GetChunk(p.X, p.Y, false)?.Mesh.IsDirty = true;
+                        var chunk = World.Map.GetChunk(p.X, p.Y, false);
+                        if (chunk != null) { chunk.Mesh.IsDirty = true; }
                     }
                     catch
                     {
@@ -1357,17 +1917,25 @@ namespace GUO.Game.UI.Gumps
                         }
 
                         GameObject o = cands[bi];
+                        if (IsLightEmitter(o))
+                        {
+                            LogSkipLight(o.Graphic);
+                            continue;
+                        }
+
                         int bz = o.Z;
                         string k2 = $"moge:{name}:{o.X},{o.Y},{bz}";
                         if (scene.PlaceSplat(k2, name, o.X, o.Y, bz, placeScale, PlaceYaw, o, _offsetX, _offsetY, sizeMult, minAlpha))
                         {
+                            ApplyArtRect(scene, k2, name);
                             TrackMogeKey(k2);
                             if (_mogeMaster)
                             {
                                 o.AllowedToDraw = false;
                                 try
                                 {
-                                    World.Map.GetChunk(o.X, o.Y, false)?.Mesh.IsDirty = true;
+                                    var dirtyChunk = World.Map.GetChunk(o.X, o.Y, false);
+                                    if (dirtyChunk != null) { dirtyChunk.Mesh.IsDirty = true; }
                                 }
                                 catch
                                 {
@@ -1487,6 +2055,10 @@ namespace GUO.Game.UI.Gumps
                 Log($"0x{_lastGraphic:X4}: re-place failed.");
                 return;
             }
+            else
+            {
+                ApplyArtRect(scene, newKey, _lastName);
+            }
 
             if (!_mogeMaster)
             {
@@ -1501,7 +2073,8 @@ namespace GUO.Game.UI.Gumps
                     _lastVictim.AllowedToDraw = false;
                     try
                     {
-                        World.Map.GetChunk(_lastTX, _lastTY, false)?.Mesh.IsDirty = true;
+                        var chunk = World.Map.GetChunk(_lastTX, _lastTY, false);
+                        if (chunk != null) { chunk.Mesh.IsDirty = true; }
                     }
                     catch
                     {
@@ -1576,6 +2149,11 @@ namespace GUO.Game.UI.Gumps
 
                     foreach (GameObject o in cands)
                     {
+                        if (IsLightEmitter(o))
+                        {
+                            continue;
+                        }
+
                         int bz = o.Z;
                         string k2 = $"moge:{_lastName}:{o.X},{o.Y},{bz}";
                         if (scene.SetSplatOffset(k2, _offsetX, _offsetY))
@@ -1589,13 +2167,15 @@ namespace GUO.Game.UI.Gumps
                         }
                         else if (scene.PlaceSplat(k2, _lastName, o.X, o.Y, bz, _lastScale > 0f ? _lastScale : FallbackScale, PlaceYaw, o, _offsetX, _offsetY, sizeMult, minAlpha))
                         {
+                            ApplyArtRect(scene, k2, _lastName);
                             TrackMogeKey(k2);
                             if (_mogeMaster)
                             {
                                 o.AllowedToDraw = false;
                                 try
                                 {
-                                    World.Map.GetChunk(o.X, o.Y, false)?.Mesh.IsDirty = true;
+                                    var dirtyChunk = World.Map.GetChunk(o.X, o.Y, false);
+                                    if (dirtyChunk != null) { dirtyChunk.Mesh.IsDirty = true; }
                                 }
                                 catch
                                 {
@@ -1702,11 +2282,21 @@ namespace GUO.Game.UI.Gumps
                             return;
                         }
 
+                        if (IsLightEmitter(obj))
+                        {
+                            LogSkipLight(obj.Graphic);
+                            Log($"0x{obj.Graphic:X4}: light source, kept original (no MoGe splat).");
+                            GameActions.Print(World,
+                                $"Moge skipped 0x{obj.Graphic:X4}: light source keeps its original.");
+                            return;
+                        }
+
                         ushort graphic = obj.Graphic;
+                        ushort artGraphic = DrawnGraphic(obj);
                         ComfyClient.ArtShot shot;
                         try
                         {
-                            shot = ComfyClient.ExtractArtShot(graphic, isLand);
+                            shot = ComfyClient.ExtractArtShot(artGraphic, isLand);
                         }
                         catch (Exception ex)
                         {
@@ -1720,10 +2310,27 @@ namespace GUO.Game.UI.Gumps
                             return;
                         }
 
-                        byte[] up = shot.Png; // No upscaling - run MoGe on original input dimensions
-                        Log($"0x{graphic:X4}: art {shot.Width}x{shot.Height} (original size, no upscale).");
+                        bool tight = shot.TightWidth > 0 && shot.TightHeight > 0
+                            && shot.TightPng != null && shot.TightPng.Length > 0;
+                        byte[] up = tight ? shot.TightPng : shot.Png; // no upscale
+                        int artW = tight ? shot.TightWidth : shot.Width;
+                        int artH = tight ? shot.TightHeight : shot.Height;
+                        int cropX = tight ? shot.TightX : 0, cropY = tight ? shot.TightY : 0;
+                        float worldScale = WorldArtScale(artGraphic, isLand, shot.Width, shot.Height, out string scaleNote);
+                        string artOf = artGraphic != graphic
+                            ? $", artOf=0x{artGraphic:X4} (trees to stumps)"
+                            : "";
+                        // Density of the art inside its own rect: a tree part
+                        // like 0x0CD6 is 122x176 with ~16% opaque, so its
+                        // packed splat must be a silhouette, never a rect.
+                        int opaquePct = ArtOpaquePercent(shot);
+                        Log($"0x{graphic:X4}: art {artW}x{artH} alpha={opaquePct}% " +
+                            $"(full {shot.Width}x{shot.Height}, " +
+                            $"bounds {cropX},{cropY}..{cropX + artW - 1},{cropY + artH - 1}, " +
+                            $"src={shot.Source}{artOf}; original size, no upscale, " +
+                            $"worldScale={worldScale:0.###} {scaleNote}).");
                         GameActions.Print(World,
-                            $"Moge selected: 0x{graphic:X4} at {obj.X}, {obj.Y}, {obj.Z} ({shot.Width}x{shot.Height})");
+                            $"Moge selected: 0x{graphic:X4} at {obj.X}, {obj.Y}, {obj.Z} ({artW}x{artH})");
                         if (_worker != null && !_worker.IsCompleted)
                         {
                             Log("already running.");
@@ -1733,9 +2340,16 @@ namespace GUO.Game.UI.Gumps
                         var job = new MogeJob
                         {
                             Graphic = graphic,
+                            ArtGraphic = artGraphic,
                             Png = up,
-                            ArtW = shot.Width,
-                            ArtH = shot.Height,
+                            ArtW = artW,
+                            ArtH = artH,
+                            ArtFullW = shot.Width,
+                            ArtFullH = shot.Height,
+                            CropX = cropX,
+                            CropY = cropY,
+                            ArtSource = shot.Source,
+                            Alpha = shot.TightAlpha,
                             X = obj.X,
                             Y = obj.Y,
                             Z = obj.Z,
@@ -1854,6 +2468,8 @@ namespace GUO.Game.UI.Gumps
                 {
                     _splatSetCache.Clear();
                 }
+
+                _maskCache.Clear();
             }
             catch (Exception ex)
             {
@@ -1998,6 +2614,7 @@ namespace GUO.Game.UI.Gumps
             int chunks = 0;
             int skippedFar = 0;
             int skippedLive = 0;
+            int skippedLight = 0;
             try
             {
                 foreach (var chunk in World.Map.GetUsedChunks())
@@ -2035,6 +2652,16 @@ namespace GUO.Game.UI.Gumps
                                     continue;
                                 }
 
+                                // Lamps keep their original draw and light:
+                                // replacing one removes the light offer in the
+                                // classic pass and its art in the enhanced one.
+                                if (IsLightEmitter(o))
+                                {
+                                    LogSkipLight(o.Graphic);
+                                    skippedLight++;
+                                    continue;
+                                }
+
                                 ushort graphic = o.Graphic;
                                 // Already converted near this spot: nothing
                                 // new for Auto to do here.
@@ -2051,20 +2678,42 @@ namespace GUO.Game.UI.Gumps
 
                                 try
                                 {
-                                    ComfyClient.ArtShot shot = ComfyClient.ExtractArtShot(graphic, isLand);
+                                    ushort artGraphic = DrawnGraphic(o);
+                                    ComfyClient.ArtShot shot = ComfyClient.ExtractArtShot(artGraphic, isLand);
                                     if (shot != null && shot.Png != null && shot.Png.Length > 0)
                                     {
-                                        byte[] up = shot.Png; // No upscaling - run MoGe on original input dimensions
+                                        bool tight = shot.TightWidth > 0 && shot.TightHeight > 0
+                                            && shot.TightPng != null && shot.TightPng.Length > 0;
+                                        byte[] up = tight ? shot.TightPng : shot.Png; // no upscale
+                                        int artW = tight ? shot.TightWidth : shot.Width;
+                                        int artH = tight ? shot.TightHeight : shot.Height;
+                                        int cropX = tight ? shot.TightX : 0, cropY = tight ? shot.TightY : 0;
                                         if (!quiet)
                                         {
-                                            Log($"0x{graphic:X4}: art {shot.Width}x{shot.Height} (original size, no upscale).");
+                                            float worldScale = WorldArtScale(artGraphic, isLand, shot.Width, shot.Height, out string scaleNote);
+                                            string artOf = artGraphic != graphic
+                                                ? $", artOf=0x{artGraphic:X4} (trees to stumps)"
+                                                : "";
+                                            int opaquePct = ArtOpaquePercent(shot);
+                                            Log($"0x{graphic:X4}: art {artW}x{artH} alpha={opaquePct}% " +
+                                                $"(full {shot.Width}x{shot.Height}, " +
+                                                $"bounds {cropX},{cropY}..{cropX + artW - 1},{cropY + artH - 1}, " +
+                                                $"src={shot.Source}{artOf}; original size, no upscale, " +
+                                                $"worldScale={worldScale:0.###} {scaleNote}).");
                                         }
                                         jobs.Add(new MogeJob
                                         {
                                             Graphic = graphic,
+                                            ArtGraphic = artGraphic,
                                             Png = up,
-                                            ArtW = shot.Width,
-                                            ArtH = shot.Height,
+                                            ArtW = artW,
+                                            ArtH = artH,
+                                            ArtFullW = shot.Width,
+                                            ArtFullH = shot.Height,
+                                            CropX = cropX,
+                                            CropY = cropY,
+                                            ArtSource = shot.Source,
+                                            Alpha = shot.TightAlpha,
                                             X = o.X,
                                             Y = o.Y,
                                             Z = o.Z,
@@ -2142,6 +2791,11 @@ namespace GUO.Game.UI.Gumps
             {
                 Log($"scan: clipped {skippedFar} beyond {BulkRadiusTiles} tiles from player.");
             }
+
+            if (skippedLight > 0 && !quiet)
+            {
+                Log($"scan: kept {skippedLight} light source(s) original (never replaced).");
+            }
             _jobsTotal = jobs.Count;
             _jobsDone = 0;
             _jobsTried = 0;
@@ -2194,6 +2848,15 @@ namespace GUO.Game.UI.Gumps
             Log("stopped.");
         }
 
+        /// <summary>
+        /// Cache key for a MoGe PLY. The art rect and crop are part of the
+        /// name: a PLY baked from the old whole-column art (45x400) must not
+        /// be reused after the input is cropped to the visible sprite (45x70).
+        /// </summary>
+        private static string MogeStem(MogeJob job)
+            => $"moge_0x{(job.ArtGraphic != 0 ? job.ArtGraphic : job.Graphic):X4}" +
+               $"_{job.ArtW}x{job.ArtH}_{job.CropX}_{job.CropY}";
+
         private void RunAll(List<MogeJob> jobs, CancellationToken ct)
         {
             _jobsTotal = jobs.Count;
@@ -2205,7 +2868,7 @@ namespace GUO.Game.UI.Gumps
             var uncached = new List<MogeJob>();
             foreach (var job in jobs)
             {
-                string outPly = Path.Combine(StageDir(), $"moge_0x{job.Graphic:X4}.ply");
+                string outPly = Path.Combine(StageDir(), MogeStem(job) + ".ply");
                 if (File.Exists(outPly) && new FileInfo(outPly).Length > 0)
                 {
                     if (!_quietScan)
@@ -2215,9 +2878,16 @@ namespace GUO.Game.UI.Gumps
                     _placeQueue.Enqueue(new PendingPlace
                     {
                         Graphic = job.Graphic,
+                        ArtGraphic = job.ArtGraphic,
                         Ply = outPly,
                         ArtW = job.ArtW,
                         ArtH = job.ArtH,
+                        ArtFullW = job.ArtFullW,
+                        ArtFullH = job.ArtFullH,
+                        CropX = job.CropX,
+                        CropY = job.CropY,
+                        ArtSource = job.ArtSource,
+                        Alpha = job.Alpha,
                         X = job.X,
                         Y = job.Y,
                         Z = job.Z,
@@ -2345,7 +3015,7 @@ namespace GUO.Game.UI.Gumps
             var batchLines = new List<string>(jobs.Count);
             foreach (var job in jobs)
             {
-                string inPng = Path.Combine(tmp, $"moge_0x{job.Graphic:X4}.png");
+                string inPng = Path.Combine(tmp, MogeStem(job) + ".png");
                 File.WriteAllBytes(inPng, job.Png);
                 batchLines.Add(inPng);
             }
@@ -2420,15 +3090,22 @@ namespace GUO.Game.UI.Gumps
                 int enqueued = 0;
                 foreach (var job in jobs)
                 {
-                    string outPly = Path.Combine(stage, $"moge_0x{job.Graphic:X4}.ply");
+                    string outPly = Path.Combine(stage, MogeStem(job) + ".ply");
                     if (File.Exists(outPly) && new FileInfo(outPly).Length > 0)
                     {
                         _placeQueue.Enqueue(new PendingPlace
                         {
                             Graphic = job.Graphic,
+                            ArtGraphic = job.ArtGraphic,
                             Ply = outPly,
                             ArtW = job.ArtW,
                             ArtH = job.ArtH,
+                            ArtFullW = job.ArtFullW,
+                            ArtFullH = job.ArtFullH,
+                            CropX = job.CropX,
+                            CropY = job.CropY,
+                            ArtSource = job.ArtSource,
+                            Alpha = job.Alpha,
                             X = job.X,
                             Y = job.Y,
                             Z = job.Z,

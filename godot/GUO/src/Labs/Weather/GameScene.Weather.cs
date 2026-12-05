@@ -29,7 +29,6 @@ internal partial class GameScene
         float dt = state.LastTicks == 0 ? 0 : Math.Clamp((now - state.LastTicks) / 1000f, 0, 0.25f);
         state.LastTicks = now;
         state.Step(dt, WeatherLab.IsRain(_world));
-        bool simulatedWaterRain = GUO.Labs.WaterRain.WaterRainLab.IsActive(_world);
         bool enhancedGround = WeatherLab.EnhancedOwnsGround(Configuration.ProfileManager.CurrentProfile);
         // Fixed 512-slot spatial cache. Collisions evict old puddles; memory cannot grow.
         // Only known visible land is eligible; never infer water in unloaded cells.
@@ -65,7 +64,7 @@ internal partial class GameScene
                 }
                 if (covered || o != null) continue;
                 bool water = waterSurface != null;
-                // Preserve density gating and avoid double-stamping styled water.
+                // Preserve density gating.
                 bool puddle = !water && !enhancedGround && state.Settings.Puddles && ((land.X * 73u ^ land.Y * 193u) % 100 < state.Settings.PuddleDensity)
                     && (state.Settings.PuddleTiles.Contains(land.Graphic) ||
                     state.Settings.Cobblestone && (land.TileData.Name?.Contains("cobblestone", StringComparison.OrdinalIgnoreCase) ?? false));
@@ -87,11 +86,8 @@ internal partial class GameScene
                 surface.Water = water;
                 surface.QueuedAt = now;
                 surface.Step(dt, state.Raining, puddle);
-                // Styled water already receives these drops through its wave
-                // field. Clear old primitive rings when switching styles too.
-                if (water && simulatedWaterRain) surface.RingAge = 1;
                 if (state.RainCredit >= 1 && state.Impacts < Math.Clamp(state.Settings.DropBudget, 0, 32) &&
-                    (water && !simulatedWaterRain || !water && surface.Fill > 0.15f)
+                    (water || !water && surface.Fill > 0.15f)
                     && state.Random.Next(1200) < (water ? state.Settings.WaterDensity : state.Settings.PuddleDensity))
                 {
                     surface.RingAge = 0;

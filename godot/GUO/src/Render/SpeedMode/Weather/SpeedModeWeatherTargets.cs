@@ -43,12 +43,6 @@ internal static class SpeedModeWeatherTargets
             profile.SpeedModeWeather ? state.RainIntensity : 0, seconds, artScale, profile.SpeedModeReflections, shelter);
         fog.Bind(frame.Surface, size, frame.Origin, cameraWorld, state.FogDensity,
             profile.SpeedModeMorningHaze, state.Wind, seconds, profile.SpeedModeFog, daylight);
-        if (batcher != null)
-        {
-            Water.WaterRender.BindLightTarget(batcher, frame.LightTarget, frame.TargetPixelBounds, frame.Ambient);
-            Water.WaterRender.BindReflectionTargets(batcher, frame.Surface, sceneColor, size,
-                frame.Origin, artScale, profile.SpeedModeReflections);
-        }
         return true;
     }
 
@@ -58,6 +52,5 @@ internal static class SpeedModeWeatherTargets
         rain.HideForFallback();
         wet.HideForFallback();
         fog.HideForFallback();
-        if (batcher != null) Water.WaterRender.ClearLightTarget(batcher);
     }
 }

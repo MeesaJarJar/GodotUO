@@ -136,13 +136,16 @@ namespace GUO.Game.UI.Gumps
             _builder.Append($"depth admitted={GUO.Renderer.DepthWorldProbe.FrameAdmitted}");
             _builder.Append($" resident={GUO.Renderer.DepthWorldProbe.ResidentEnabled}");
             _builder.Append($" gpuWorld={GUO.Renderer.GpuWorld.Building}");
-            _builder.Append($" enhancedHD={profile?.EnhancedHD == true}");
-            _builder.Append($" styledWater={GUO.Renderer.Water.WaterRender.IsStyled(profile)}\n");
+            _builder.Append($" enhancedHD={profile?.EnhancedHD == true}\n");
             _builder.Append($"chunk {GUO.Game.Map.ChunkMesh.InstanceSummary()}\n");
             _builder.Append($"reach computes={GUO.Renderer.Lights.RealtimeLightField.SpeedReachComputes}");
             _builder.Append($" hits={GUO.Renderer.Lights.RealtimeLightField.SpeedReachHits}");
             _builder.Append($" hashCalls={GUO.Renderer.Lights.RealtimeLightField.SpeedHashCalls}");
-            _builder.Append($" hashMs={GUO.Renderer.Lights.RealtimeLightField.SpeedHashTicks * 1000L / System.Diagnostics.Stopwatch.Frequency}\n");
+            _builder.Append($" hashMs={GUO.Renderer.Lights.RealtimeLightField.SpeedHashTicks * 1000L / System.Diagnostics.Stopwatch.Frequency}");
+            // PORT DEVIATION (GUO): the reach cache's aging, so a recompute burst
+            // (the old whole-cache wipe) is visible here.
+            _builder.Append($" cache={scene.SpeedReachCached} computed={scene.SpeedReachLastComputed}");
+            _builder.Append($" evicted={scene.SpeedReachLastEvicted}\n");
 
             if (_entries.Count == 0)
             {

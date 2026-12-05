@@ -2983,9 +2983,12 @@ light profile file below; the existing **Light level** override
 (`UseCustomLightLevel`, `LightLevel`, `LightLevelType`) is the override slider
 for the shard's light level.
 
-On, each frame the scene builds a tile grid over the visible chunks plus an
-8-tile margin (side capped at 192): per cell the ground Z (`Land.AverageZ`),
-the light blockers on it, and whether a `Roof` static covers it. A blocker is
+On, the scene builds a tile grid over the visible chunks plus an 8-tile
+margin (side capped at 192): per cell the ground Z (`Land.AverageZ`), the
+light blockers on it, and whether a `Roof` static covers it. The grid is
+rebuilt only when the loaded chunk mesh content (`Land`/`Statics`
+`ContentStamp`) or its bounds change, or a 750 ms forced refresh fires for
+dynamic statics (doors, dropped items); walking mobiles do not rebuild it. A blocker is
 tiledata `Wall`, or `Impassable` with `Height >= 8`; never `Door` or `Window`.
 A wall whose art reads as a wall plane (`WallFaces`, below) is a **line** on
 its tile: along X at world `y + offset`, or along Y at `x + offset` (a corner
@@ -3028,28 +3031,78 @@ The line is `offset = (k + 22) / 44` (along X) or `(k - 22) / 44` (along Y),
 clamped to 0..1.
 
 The field is drawn into a GUO-owned target the size of the classic light
-target: every visible land tile as its iso quad (stretched corners from
-`YOffsets`), then every visible standing static (`Height >= 4`, wall, roof or
-foliage; not above `_maxZ`, not a hidden roof) as its own art sprite masked by
-its alpha. Each pixel reads the field per pixel from a texture of the samples
-(RGBA8, `F` texels per tile, each channel `sqrt(v / 8)`, linear filtering):
+target. The land and static quads are built in world-anchored pixels and
+retained; a camera move only updates the canvas item's view transform
+(`view * (world - offset)`, the world draw's own composition), and they are
+rebuilt only on a structural change (a new/missing target, a changed chunk-mesh
+content stamp, the 750 ms dynamic-static refresh, or a zoom/size change). The
+retained set is every land tile as its iso quad (stretched corners from
+`YOffsets`), then every standing static (`Height >= 4`, wall, roof or foliage;
+not above `_maxZ`, not a hidden roof) and every flat ground static that passes
+those same allowed/Z/roof/cover/target-bounds filters, each as its own art
+sprite masked by its alpha. Light reach is not a geometry filter; the field
+shader decides the light per pixel. Each pixel reads the field from a texture
+of the samples (RGBA8, `F` texels per tile, each channel `sqrt(v / 8)`, linear filtering):
 a vertex colour carries its world point (R, G: texture coordinate; B: height
 above its base, `(px + 256) / 1024`; A = 1). Land corners are their world
 corners. A wall, window or door with faces is one quad per face, each column
 reading the field 0.3 tiles in front of the face's line at that point, so the
-face takes its own side's light with the ground's falloff; other statics read
-across their tile's middle. Height counts from the face's base plus 4 px per
-Z the static stands above the ground; the light fades to the roof ambient by
-`smoothstep(0, 120, h)`. Roofs, cover pieces (at or above the tile's cover Z)
-and statics above every light on their tile are flat roof ambient (A = 0, RGB
-the light). `RenderTargets.LightOverride` carries the texture; `RenderTargets.Draw`
-blends it with the classic darkness blend in place of the light target. The
-option off never builds the target.
+face takes its own side's light with the ground's falloff; flat ground statics
+sample at their base plane so a cave or interior floor is lit by its own tile;
+other statics read across their tile's middle. Height counts from the face's
+base plus 4 px per Z the static stands above the ground; the light fades to the
+roof ambient by `smoothstep(0, 120, h)`. Roofs, cover pieces (at or above the
+tile's cover Z) and statics above every light on their tile are flat roof
+ambient (A = 0; RGB scales the roof-ambient uniform, white = full).
+`RenderTargets.LightOverride` carries the
+texture; `RenderTargets.Draw` blends it with the classic darkness blend in
+place of the light target. The option off never builds the target.
+
+**GPU field (ADR-0039 amendment, 2026-11-27).** On a desktop with a global
+RenderingDevice (Forward+/Mobile), `RealtimeLightField.Prepare` keeps the CPU
+half (ambient, roof share, source metadata and cached reach maps) and
+`RealtimeLightFieldGpu` computes the fine sum and RGBA8 encode in one compute
+dispatch at `RenderingServer.FramePreDraw`, before the target is rasterised.
+The same-frame output has the same size, north-row-first orientation, linear
+field filtering and `sqrt(v / 8)` channels, so the target's `c * c * 8`
+decode and the look are unchanged. Inputs are a 64-byte frame record
+(ambient RGB, roof share, origin/grid/fine sizes, source count, reach stride,
+roof cells), a 64-byte record per source (tile X/Y/Z, radius, raw offsets,
+resolved wall-lamp origin, colour, energy, reach side, curve id, custom-curve
+offset/length), a per-tile roof `uint` buffer, the reach maps as floats in one
+storage buffer whose stride is this frame's largest reach side (no fixed
+`MaxRadius` stride), and a float buffer of custom curves. A reach map is
+uploaded only when its globally unique revision changes. A..E and custom
+curves use the exact `RealtimeLightProfiles.Evaluate` expressions; the encode
+reproduces the CPU table's 1/8192 step and rounding. An idle frame (no input
+change) submits and dispatches nothing. Fallback is automatic and exact: no
+RenderingDevice (Compatibility, headless), RGBA8 storage/sampling
+unsupported, shader/buffer failure, or a reach pack over 64 MB runs the
+current CPU `Compute` + `FillTexture` path. A failure is logged once; the
+next frame rebinds the CPU texture and the target never samples an
+uninitialised or freed texture. Web and mobile always use the CPU path.
+`GUO_LIGHTS_FIELD=cpu` is a diagnostic A/B override, not a profile field or
+Options entry. On the GPU path `GUO_LIGHTS_BUDGET=1` reports `field` as the
+CPU prep plus bind, `upload` as the game-thread pack/copy, and `gpu` as the
+render-thread compute-list dispatch cost of the last submitted frame (GPU
+time is not observable); walking measured `field` 0.16 ms against 4.5 ms
+before. `Cell`/`FineAt`/dumps rebuild the CPU sum lazily from the prepared
+maps, so the pixel-to-world readout is unchanged.
 
 Log line every 5 s at trace level: `[realtime-lights] grid=WxH lights=N
 computed=N cached=N quads=N sprites=N roofs=N above=N darkQuads=N faces=N fine=F`. Scenario `client.realtime.lights`
 (`--realtime-lights-probe`, `RealtimeLightsProbe.tscn`) checks the contract
-headless and prints `[Realtime lights] PASS`.
+headless and prints `[Realtime lights] PASS`. Its GPU fixture uses a local
+RenderingDevice to compare the compute field against the CPU RGBA8 field on a
+walled, two-curve, sub-tile-offset fixture (max channel difference 0 in the
+recorded run), requires the null-device call to fail closed to the CPU path,
+and checks the gump `Cell` readout after a GPU-only prepare. Without a local
+device it skips the comparison and still checks the fallback. A pointer-light
+fixture runs a hundred frames of a cursor moving one sub-tile per frame with
+the hover pick rebuilt on only one frame in three (the render list is cached
+between gathers): the cursor source must stay present every frame after the
+first accept, with its fixed id and no energy dip, and must only be released
+after three fresh pick misses.
 
 **Light profile file** (`RealtimeLightProfiles`). Read once, on the first
 light offer, from the path in `GUO_LIGHT_PROFILES`, else
@@ -3144,10 +3197,59 @@ dependency or separate doctor is required beyond the normal Godot .NET setup.
 
 - `GUO_LIGHTS_BUDGET=1`: per frame, at trace level and on stdout,
   `[realtime-lights-budget] frame=N lights=N temp=N computed=N grid=Xms
-  field=Xms draw=Xms total=Xms` (grid: blocker grid build; field: temporary
-  light collection and the field sum; draw: geometry into the light target),
-  and every 60 frames `[realtime-lights-budget] summary frames=60 lights avg=..
-  max=.. total avg=..ms max=..ms`.
+  field=Xms geometry=Xms view=Xms total=Xms` (grid: blocker grid build;
+  field: field sum and the field texture upload; geometry: a retained-geometry
+  rebuild, i.e. the land/static walk and its one submission; view: the
+  per-frame canvas transform), and every 60 frames
+  `[realtime-lights-budget] summary frames=60 lights avg=.. max=.. grid avg=..
+  field avg=.. geometry avg=.. view avg=.. total avg=..ms max=..ms`.
+- `GUO_LIGHTS_SWAPS=1`: log `[lights] texture swapped N times in N frames
+  (sources=.. geometry=.. origin=..)` once per window when the presented light
+  texture changes identity more than once in three frames. Diagnostic only; off
+  by default. A still frame keeps one texture; repeated swaps mean a structural
+  rebuild or an RD light-target replacement every frame.
+- `GUO_LIGHTS_TRACE=0` disables the durable light trace (on by default on
+  desktop; web/mobile default off; `=1` forces it on). It writes to the client
+  log only when something changes, plus one line per second:
+  `[lighttrace] owner <old>(0x..) -> <new>(0x..) blend=.. lit=..` when the
+  presented light's owner or texture changes (owner: None/Canvas/Speed/Other);
+  `[lighttrace] sources N -> M added=[x,y,z,rR] removed=[..]` (or `replaced`)
+  when the light set changes; `[lighttrace] ambient L/D -> L/D`;
+  `[lighttrace] camera zoom=.. offset=..`; `[lighttrace] sky strength=.. stamps=..`;
+  `[lighttrace] shadows structural=N polar=N`; and the one-second
+  `[lighttrace] 1s lights=N ownerSwaps=.. sourceChurn=.. reorder=.. energyChanges=..
+  ambientChanges=.. cameraChanges=.. skyChanges=.. reachBursts=.. reachCached=..
+  gpuFlips=.. shadowChanges=.. cursorTurns=.. ids=[ID@x,y ...] [energy=list]`.
+  A still frame is all zeros with `lights` steady; any non-zero counter names the
+  input that oscillated. `ids=` is the stable id of every source once a second
+  (the pointer light is always `FFFFFFFE`), so an id that repeats while the
+  tiles alternate proves the churn is one light moving, not two lamps.
+- `[ambient] path=speed|classic nightFloor=.. slider=..% scale=.. shardLevel=..
+  final=R,G,B`: once per change, the whole ambient chain including the night
+  floor, so moving that slider (or Sun / moon) shows the final the pass gets.
+- `[gump-relief] value=.. cursor=.. ui_pass=1 strength=.. radius=260
+  material=res://src/Render/shaders/uo_hue.gdshader pointer=X,Y`: once per
+  change, the three uniforms `uo_gump_relief` requires plus the material the UI
+  pass actually draws with.
+- `[lighttrace] cursor pick raw=<kind@x,y,z>(<id>) accepted=<kind@x,y,z>(<id>)
+  won=<bool> frame=<engine frame> turns=<n>`: the pointer-light decision,
+  logged when the raw hover pick or the accepted target changes. `raw` that
+  alternates while `accepted` stays put is the hysteresis working; `accepted`
+  that alternates means the rule is bypassed. Two lines with the same `frame=`
+  and different `raw=` mean the update ran twice in one frame.
+- RD target lifecycle (change-only): `[lighttrace] device reinit WxH (was WxH)`,
+  `speed light target create WxH`, `speed soften target create WxH`,
+  `speed present target create WxH (was WxH)`, `speed presented rid=0x.. soften=N`
+  and `speed pass disposed (<reason>)`. At rest only the first create lines
+  appear and `speed presented rid=` stays constant; a target that is re-created
+  every frame names its reason here. `ownerSwaps=0` and `lit=True` on the
+  one-second line is the healthy state.
+- The reach cache is bounded by aging, not by a wipe: entries asked for this
+  frame keep their map, and the least recently seen keys (a moved source's
+  trail of 1/8-tile keys) are evicted first. `[realtime-lights]`'s `evicted=`
+  and the `-lightstats` `cache=/computed=/evicted=` line report the trim; a
+  recompute count above the live source count in one frame is the old
+  whole-cache clear.
 - `GUO_LIGHTS_DUMP=DIR[;FRAMES[;EVERY]]`: every EVERY-th frame (default 30)
   until FRAMES files (default 10), `DIR/lights_NNNNNN.txt` (N = the lit frame
   count). Header lines start `#`: the ambient level, scene offset and `_maxZ`;

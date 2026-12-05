@@ -17,7 +17,7 @@ structure and receivers).
 | Mode | Replaces | Turn it on | Requires |
 |---|---|---|---|
 | Classic (default) | — | nothing | — |
-| Classic realtime lights | the screen-space `light.mul` overlay, with a tile-grid field that walls block | chat `-lights`, or Options → GUO → Lighting and shadows → "Classic realtime lights (CPU)" | Compatibility renderer; nothing else |
+| Classic realtime lights | the screen-space `light.mul` overlay, with a tile-grid field that walls block | chat `-lights`, or Options → GUO → Lighting and shadows → "Classic realtime lights (CPU)" | Compatibility (CPU field), or Forward+/Mobile (GPU field, CPU fallback) |
 | Enhanced (lighting speed mode) | the classic light target **and** the classic shadow image masks, with a per-pixel GPU light pass | Options → GUO → Lighting and shadows → "Lighting speed mode (GPU per-pixel lights)" | Depth World (ADR-0044) on Forward+/Mobile |
 
 The two enhanced paths are not layered: while speed mode is on and supported,
@@ -26,11 +26,14 @@ explicit by clearing the other flag when it turns one on.
 
 ### 1. Classic (default)
 
-The upstream path, unchanged. The light target is cleared to the shard's light
+The upstream path. The light target is cleared to the shard's light
 level grey, `light.mul` sprites are added on top, and the world is multiplied
 by that target. One flat ambient value per frame; light passes through walls;
-the classic shadow image masks are drawn as before. This is the parity
-baseline and has no toggle.
+the classic shadow image masks are drawn as before. On this path the GUO
+Lighting panel's **Sun / moon brightness** slider scales that ambient clear
+(0..2, 100% unity; 0% is true 0) and does not touch `World.Light`,
+the lamp sprites or the ClassicUO custom light level. This is the parity
+baseline plus that canvas daylight control and has no toggle.
 
 ### 2. Classic realtime lights (`-lights`)
 
@@ -45,11 +48,100 @@ replaces the classic one at the existing seam.
 
 - Ambient is the shard light level through a colour ramp (daylight → dusk →
   blue-grey at level 30); the shard owns the clock, and there is no
-  player-facing time-of-day setting. Tiles under a roof get a roof dim.
+  player-facing time-of-day setting. Tiles under a roof get a roof dim. The
+  canvas realtime target's ambient is this world/classic level plus the
+  panel's night floor, multiplied by the UO+ Sun/moon daylight
+  (0..2, true 0 at 0%). Additive lamp sprites are unchanged; the
+  procedural lab's direct term uses the same slider.
 - No sun shadows, no tonemap, no normals: the art's baked shading is the light
   direction. Spell bursts only add coloured lights (below).
+- The cursor light follows the picked/player sprite's sub-tile walking offset;
+  reach/occlusion maps are cached in 1/8-tile steps, so the pool edge follows
+  the body instead of snapping a whole tile. Static lamps with zero offset keep
+  the same cache entry and cost. A moved source leaves one cache key per 1/8
+  tile, so the reach cache ages the least recently seen keys out instead of
+  clearing itself at its 512-entry cap: a clear recomputed every stationary
+  lamp's reach in one frame (a ~30 ms hitch that repeated as the cursor or a
+  carried lamp moved).
+  The hovered target must also be the pick for three consecutive frames before
+  the cursor light moves to it. An animated sprite's alpha (or two objects at
+  the same depth) can flip the pick frame to frame; without the filter the
+  single cursor light jumps between two tiles and the lamp it lands on gets an
+  extra pool every other frame, which reads as that lamp flickering. The light
+  is updated exactly once per frame (`UpdateRealtimeCursorLight`, before either
+  light path), identity is the object reference (never a hash), and the frame
+  number is explicit, so a second call in the same frame cannot shorten the
+  count.
+  The pick itself is only rebuilt when the render list is gathered: the gather
+  is cached while nothing structural moves (`FillGameObjectList`), and the world
+  draw clears `SelectedObject` every frame. A cached frame therefore says "not
+  asked", not "nothing under the mouse"; feeding it as a miss removed the light
+  for a frame and put it back on the next gather, which blinked at the gather
+  rate whenever the mouse moved. `TryRealtimeCursorPoint` only changes its
+  decision on a frame whose gather ran (`_gatherFrame`), and lets the target go
+  only after three such fresh misses, so moving onto empty ground still clears
+  it about 60 ms later.
+- The target's geometry is **retained in world-anchored pixels**. A camera
+  move only updates the canvas item's view transform
+  (`view * (world - offset)`, the world draw's own composition); the land and
+  static quads are rebuilt only on a structural change: a new/missing target,
+  a changed chunk-mesh content stamp, the 750 ms dynamic-static refresh (doors,
+  dropped items) or a zoom/size change. Walking mobiles do not count as a
+  change (`ObjectsVersion` bumps for them). Retained quads keep a 512 px
+  culling margin so sub-chunk camera movement is covered. The item is cleared
+  at `End()` (the commit point), never at `BeginGeometry`: a rebuild that
+  throws or is abandoned keeps presenting the last complete light texture
+  instead of an empty target, and the failed frame stays on that texture
+  rather than dropping to classic lights.
+- The field texture updates only when its inputs change: the sources (tile,
+  radius, colour, energy, sub-tile offset), ambient/daylight/soften, or the
+  blocker grid. A changed field uploads that same frame on desktop; an
+  unchanged one is reused exactly, so an idle frame costs only the target's
+  GPU redraw. A web/mobile build may keep the 100 ms throttle for the field
+  only; a geometry rebuild is never throttled.
+- **The fine field sum/encode runs on the GPU when a RenderingDevice is
+  available** (Forward+/Mobile): one compute dispatch per changed field at
+  `FramePreDraw`, writing the same RGBA8 `sqrt(v / 8)` texture, so the light
+  target still samples exactly the CPU field's samples. The CPU half still
+  builds and caches the reach maps; only the per-sample sum and encode leave
+  the main thread. Compatibility, web, mobile, headless, an unsupported
+  device and any GPU failure automatically run the unchanged CPU
+  `Compute` + `FillTexture` path. A GPU failure is logged once and the next
+  frame rebinds the CPU texture. `Cell`/`FineAt`/dumps rebuild the CPU sum
+  lazily from the cached maps, so the gump readout still works. No
+  user-facing toggle: the GPU path is automatic. Diagnostic A/B:
+  `GUO_LIGHTS_FIELD=cpu` forces the CPU field.
+- Flat ground statics (cave floors, interior floors, carpets, paving) are
+  part of the retained geometry too: light reach no longer decides what is in
+  the target, so the field shader lights every visible receiver per pixel.
+  Outside every light the target's ambient clear applies; upper floors remain
+  cover with their own roof ambient.
 - The world draw, ordering, picking, packet behaviour and the classic shadow
   masks are untouched.
+- Fine tuning the shard level: **Night floor** is a *minimum* ambient. It is
+  applied after the Sun/moon brightness scale in both the speed pass and the
+  canvas field, so 0% ambient brightness (lamp-only night) no longer zeroes it;
+  raising it lifts the dark areas up to that classic level. `[ambient] path=..
+  nightFloor=.. slider=..% scale=.. shardLevel=.. final=R,G,B` is logged once
+  per change so the slider's effect is visible in the log.
+- **Gump relief** (the UI pass's pointer light) draws through a material of its
+  own (`uo_hue`, `ui_gump_pass=1`, `ui_cursor_strength=0.55`, `gump_relief=the
+  slider`). Pushing those uniforms onto the shared world material and resetting
+  `ui_gump_pass` after the UI draw made the relief invisible: the shared value
+  at rasterisation time was the reset one. The UI pass now opens
+  `BeginGumpPass()` (plain sprites use the gump material; never the array/mesh/
+  multimesh variants) and sets the uniforms on that material only, so world
+  sprites are untouched. The hovered-target check is cursor-proximity: a
+  highlight (multiplicative + a small additive warm term, because paperdoll and
+  status frames are near-black) on slopes facing the pointer within 260 px.
+  `[gump-relief] value=.. cursor=.. ui_pass=1 strength=.. material=..` is
+  logged once per change.
+- The polar/structural lamp selection is **sticky**: a lamp that won last frame
+  keeps its place unless a new lamp is about 30% closer (half the squared
+  distance). Without it, two lamps at nearly the same distance trade the polar
+  atlas rows and the one structural depth offer every frame as the player or a
+  nearby mobile moves by fractions of a tile, and the lamp that drops out loses
+  its polar shadow and structural certification for that frame: it flickers.
 - **Light profile file:** item graphic and light id map to radius,
   `radius_scale`, colour, energy and a falloff curve A–E or an explicit custom
   curve (33 samples). Read once at start from `GUO_LIGHT_PROFILES`, else
@@ -120,8 +212,11 @@ Environment variables, read at first use:
 
 | Variable | Effect |
 |---|---|
-| `GUO_LIGHTS_BUDGET=1` | One line per frame with light count and per-stage cost in ms, plus a 60-frame average/worst summary. Classic realtime path. |
+| `GUO_LIGHTS_BUDGET=1` | One line per frame with light count and per-stage cost in ms, plus a 60-frame average/worst summary. Classic realtime path. On the GPU field path `field` is the CPU prep/bind; `upload` is the game-thread pack/copy and `gpu` the render-thread compute dispatch cost of the last submitted frame (GPU time itself is not observable). |
 | `GUO_LIGHTS_DUMP=DIR[;FRAMES[;EVERY]]` | Writes the light grid as ASCII plus the pixel-to-world readout under the mouse and at the player: `DIR\lights_NNNNNN.txt` (defaults: every 30 frames, 10 files). |
+| `GUO_LIGHTS_FIELD=cpu` | Diagnostic A/B: keep the exact CPU fine field even when a RenderingDevice and the GPU field are available. Not an Options entry. |
+| `GUO_LIGHTS_SWAPS=1` | Log once when the presented light texture changes identity more than once in three frames, with the inputs that changed (sources/geometry/origin). Diagnostic only, off by default. |
+| `GUO_LIGHTS_TRACE=0` | Turns off the durable light trace (`[lighttrace]` lines in `godot.log`). It is on by default on desktop: one line per change of the presented light's owner/texture, the source set (added/removed/replaced), a source's energy, the ambient, the camera, the sun term, the pointer light's presence/position/id/energy or the lamp shadow selection, plus a one-second summary with a `cursorSrcChanges=` count. `=1` forces it on. |
 | `GUO_LIGHT_PROFILES` | Path of the light profile file, instead of `<workspace>/lights/light_profiles.json`. |
 | `GUO_SHADOW_MASK_DUMP=DIR` | Synchronous readback of the projected shadow mask targets. Diagnostic only; it stalls the device. |
 

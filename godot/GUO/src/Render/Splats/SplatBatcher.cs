@@ -197,7 +197,8 @@ namespace GUO.Renderer
         public static void BakeLevel(
             SplatSet set, float scale, float yawDeg, float zoom,
             out float[] pos, out Color[] colors, out Vector2[] uvs, out int quads,
-            float radiiBoost = 1f, float minAlpha = 0f, float uvScale = 1f)
+            float radiiBoost = 1f, float minAlpha = 0f, float uvScale = 1f,
+            bool pink = false)
         {
             // Six vertices per splat (two triangles, no index array: the canvas
             // mesh path takes none, as MeshLayer's scratch rebuild notes).
@@ -298,6 +299,15 @@ namespace GUO.Renderer
                     Clamp01(0.5f + SH_C0 * s.Dc1),
                     Clamp01(0.5f + SH_C0 * s.Dc2),
                     alpha);
+                if (pink)
+                {
+                    // MoGe debug tint: every gaussian hot pink, alpha kept,
+                    // so the drawn shape is the masked set exactly. A bake
+                    // input, not a data mutation: the chain is shared.
+                    c.R = 1f;
+                    c.G = 0.1f;
+                    c.B = 0.8f;
+                }
                 // Rotated corners: ex along the major axis, ey the minor.
                 // Local (model origin): the placement offset lands at upload.
                 float exx = cosA * rx, exy = sinA * rx;

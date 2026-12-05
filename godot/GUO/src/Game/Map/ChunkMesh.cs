@@ -158,9 +158,6 @@ namespace GUO.Game.Map
         internal static long BuildCount;
         internal static string LastDirtyKind = "";
 
-        private bool _animatedWaterEffect;
-        // PORT DEVIATION (GUO): Wet land carries the water bit (ADR-0037).
-        private bool _waterStyled;
         /// <summary>
         /// This chunk's meshed land, in the order it is drawn.
         /// </summary>
@@ -326,11 +323,6 @@ namespace GUO.Game.Map
             if (profile == null)
                 return;
 
-            // PORT DEVIATION (GUO): a water style replaces upstream's
-            // Animated water effect, so wet land stays meshed (ADR-0037).
-            _animatedWaterEffect = GUO.Renderer.Water.WaterRender.UpstreamWobble(profile);
-            _waterStyled = GUO.Renderer.Water.WaterRender.IsStyled(profile);
-
             // Pass 1: count sprites per texture
             _landOrder.Clear();
             _staticsBuckets.Clear();
@@ -460,25 +452,44 @@ namespace GUO.Game.Map
 
         private void CountLand(GameObjects.Land land)
         {
+#if GUO_LABS
+            // PORT DEVIATION (GUO): opt-in L4 neural terrain variants resolve
+            // (and request) their page cell before the chunk groups land.
+            GUO.Labs.TerrainVariants.Ensure(land);
+#endif
             if (!land.AllowedToDraw || land.IsDestroyed)
                 return;
 
-            // PORT DEVIATION (GUO): meshing wet land made it worse: the merged
-            // land mesh cost ~195 ms while the loose path still drew the same
-            // tiles, so it was double-drawn. Reverted until the loose path can
-            // be made to skip meshed water.
-            if (_animatedWaterEffect && land.TileData.IsWet)
-                return;
-
-            Texture2D texture;
-            if (land.IsStretched)
+            // PORT DEVIATION (GUO): group by the texture the mesh will actually
+            // draw. A variant PNG (theme or L4 lab page cell) wins in both the
+            // flat and stretched branches; it must never fall through to the
+            // native art texture for grouping.
+            Texture2D texture = land.ThemedVariant?.Texture;
+            if (texture == null)
             {
-                ref readonly var texmapInfo = ref Client.Game.UO.Texmaps.GetTexmap(
-                    Client.Game.UO.FileManager.TileData.LandData[land.Graphic].TexID
-                );
+                if (land.IsStretched)
+                {
+                    ref readonly var texmapInfo = ref Client.Game.UO.Texmaps.GetTexmap(
+                        Client.Game.UO.FileManager.TileData.LandData[land.Graphic].TexID
+                    );
 
-                if (texmapInfo.Texture != null)
-                    texture = texmapInfo.Texture;
+                    if (texmapInfo.Texture != null)
+                        texture = texmapInfo.Texture;
+                    else
+                    {
+                        ref readonly var artInfo = ref Client.Game.UO.Arts.GetLand(land.Graphic);
+                        if (artInfo.Texture == null)
+                            return;
+                        texture = artInfo.Texture;
+                    }
+                }
+                else if (Client.Game.UO.Arts.TryGetHd(true, land.Graphic, out Texture2D hdTex, out _, out _, out _)
+                    && hdTex != null)
+                {
+                    // PORT DEVIATION (GUO): Enhanced HD flat land bakes the HD
+                    // texture (native dest footprint in TryAddLand).
+                    texture = hdTex;
+                }
                 else
                 {
                     ref readonly var artInfo = ref Client.Game.UO.Arts.GetLand(land.Graphic);
@@ -486,22 +497,6 @@ namespace GUO.Game.Map
                         return;
                     texture = artInfo.Texture;
                 }
-            }
-            else if (land.ThemedVariant?.Texture == null
-                && Client.Game.UO.Arts.TryGetHd(true, land.Graphic, out Texture2D hdTex, out _, out _, out _)
-                && hdTex != null)
-            {
-                // PORT DEVIATION (GUO): Enhanced HD flat land bakes the HD
-                // texture (native dest footprint in TryAddLand); themed
-                // land keeps its variant PNG.
-                texture = hdTex;
-            }
-            else
-            {
-                ref readonly var artInfo = ref Client.Game.UO.Arts.GetLand(land.Graphic);
-                if (artInfo.Texture == null)
-                    return;
-                texture = artInfo.Texture;
             }
 
             _landOrder.Add((land, land.CalculateDepthZ(), RuntimeHelpers.GetHashCode(texture), _landOrder.Count));
@@ -630,9 +625,6 @@ namespace GUO.Game.Map
             if (!land.AllowedToDraw || land.IsDestroyed)
                 return;
 
-            if (_animatedWaterEffect && land.TileData.IsWet)
-                return;
-
             ushort hue = land.Hue;
             Vector3 hueVec;
             if (hue != 0)
@@ -650,10 +642,6 @@ namespace GUO.Game.Map
                     : ShaderHueTranslator.SHADER_NONE;
             }
             hueVec.Z = 1f;
-            if (_waterStyled && land.TileData.IsWet)
-            {
-                hueVec.Y += GUO.Renderer.Water.WaterRender.ModeBit;
-            }
 
             float depth = land.CalculateDepthZ() + 0.5f;
             int baseX = (land.X - land.Y) * 22 - 22;
@@ -662,7 +650,7 @@ namespace GUO.Game.Map
             // PORT DEVIATION (GUO): themed land bakes its variant-atlas PNG.
             Texture2D variantTexture = land.ThemedVariant?.Texture;
             Rectangle variantUv = variantTexture != null
-                ? new Rectangle(0, 0, land.ThemedVariant.Width, land.ThemedVariant.Height)
+                ? land.ThemedVariant.Uv
                 : default;
 
             if (land.IsStretched)
@@ -691,6 +679,7 @@ namespace GUO.Game.Map
                         hueVec,
                         depth
                     );
+                    SetLandMaterialId(idx, land);
                     land.InChunkMesh = true;
                 }
                 else if (texmapInfo.Texture != null)
@@ -728,6 +717,7 @@ namespace GUO.Game.Map
                         hueVec,
                         depth
                     );
+                    SetLandMaterialId(idx, land);
                     land.InChunkMesh = true;
                 }
                 else
@@ -753,6 +743,7 @@ namespace GUO.Game.Map
                                 baseX, baseY + (land.Z << 2), hueVec, depth);
                         }
 
+                        SetLandMaterialId(idx, land);
                         land.InChunkMesh = true;
                     }
                 }
@@ -764,6 +755,7 @@ namespace GUO.Game.Map
                     Land.SurfaceData[idx] = Renderer.SpeedMode.SurfaceRow.For(land).Data;
                 land.MeshSpriteIndex = idx;
                 Land.WriteQuadAt(idx, variantTexture, variantUv, baseX, baseY, hueVec, depth);
+                SetLandMaterialId(idx, land);
                 land.InChunkMesh = true;
             }
             else
@@ -790,10 +782,75 @@ namespace GUO.Game.Map
                         Land.WriteQuadAt(idx, artInfo.Texture, artInfo.UV, baseX, baseY, hueVec, depth);
                     }
 
+                    SetLandMaterialId(idx, land);
                     land.InChunkMesh = true;
                 }
             }
         }
+
+        /// <summary>
+        /// PORT DEVIATION (GUO): L4 procedural land material id, written into
+        /// CUSTOM0.w by MeshLayer.Write at build time. 255 means native art
+        /// (water, unknown and transition tiles). Because every Labs build
+        /// writes it, turning the material on or off never rebuilds a chunk.
+        /// </summary>
+        private void SetLandMaterialId(int index, GameObjects.Land land)
+        {
+#if GUO_LABS
+            // Bit 4 marks stretched land so the shader's debug tint and any
+            // future stretch-specific look can tell the two write branches
+            // apart. The id itself is bits 0..3; 255 stays native.
+            ushort texId = GUO.Labs.ProceduralTerrain.ProceduralLandMaterials
+                .TexIdOf(land.OriginalGraphic);
+            Land.Vertices[index].MaterialId =
+                GUO.Labs.ProceduralTerrain.ProceduralLandMaterials.MaterialIdFor(
+                    land.OriginalGraphic, land.IsStretched, texId);
+            Land.Vertices[index].NeighborMaterials = new Vector4(
+                NeighborMaterial(land, land.X + 1, land.Y),
+                NeighborMaterial(land, land.X - 1, land.Y),
+                NeighborMaterial(land, land.X, land.Y + 1),
+                NeighborMaterial(land, land.X, land.Y - 1));
+            Land.Vertices[index].TileX = land.X;
+            Land.Vertices[index].TileY = land.Y;
+#else
+            _ = index;
+            _ = land;
+#endif
+        }
+
+#if GUO_LABS
+        /// <summary>
+        /// The first Land object on the adjacent tile's chain, classified with
+        /// the full fallback. Missing chunks/tiles and water/void are 255.
+        /// </summary>
+        private static byte NeighborMaterial(GameObjects.Land land, int x, int y)
+        {
+            try
+            {
+                if (x < 0 || y < 0 || land.World?.Map == null)
+                {
+                    return GUO.Labs.ProceduralTerrain.ProceduralLandMaterials.Native;
+                }
+
+                for (GameObject obj = land.World.Map.GetTile(x, y, false);
+                     obj != null; obj = obj.TNext)
+                {
+                    if (obj is GameObjects.Land neighbour)
+                    {
+                        ushort texId = GUO.Labs.ProceduralTerrain.ProceduralLandMaterials
+                            .TexIdOf(neighbour.OriginalGraphic);
+                        return GUO.Labs.ProceduralTerrain.ProceduralLandMaterials.MaterialIdFor(
+                            neighbour.OriginalGraphic, neighbour.IsStretched, texId);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return GUO.Labs.ProceduralTerrain.ProceduralLandMaterials.Native;
+        }
+#endif
 
         /// <summary>
         /// Checks if a static/multi should be excluded from the chunk mesh.
@@ -974,12 +1031,7 @@ namespace GUO.Game.Map
             {
                 // PORT DEVIATION (GUO): the instance, as Static.Draw would
                 // have drawn the sprite: the same corners, source rect and
-                // hue vector (a wet static carries the water bit, ADR-0037),
-                // plus the key parts (WorldDepthKey) and the tile slot.
-                if (_waterStyled && itemData.IsWet)
-                {
-                    hueVec.Y += GUO.Renderer.Water.WaterRender.ModeBit;
-                }
+                // hue vector, plus the key parts (WorldDepthKey) and the tile slot.
                 Instances.Write(idx, posX, posY, destW, destH, srcUv, hueVec,
                     obj.X, obj.Y, obj.Z, 2 * rank + 1, WorldDepthKey.DepthAbs(obj.CalculateDepthZ()));
             }
@@ -1017,6 +1069,7 @@ namespace GUO.Game.Map
             float sourceY = (sourceRect.Y + 0.5f) / (float)texture.GetHeight();
             float sourceW = (sourceRect.Width - 1f) / (float)texture.GetWidth();
             float sourceH = (sourceRect.Height - 1f) / (float)texture.GetHeight();
+            vertex.UvRect = new Vector4(sourceX, sourceY, sourceW, sourceH);
 
             vertex.TextureCoordinate0.X = sourceX;
             vertex.TextureCoordinate0.Y = sourceY;

@@ -1290,6 +1290,97 @@ namespace GUO.IO.Audio
 
         private static readonly List<VoiceSlot> _players = new();
 
+        /// <summary>
+        /// PORT DEVIATION (GUO): play a clip the shard synthesised and broadcast
+        /// (0xBF 0x70). The bytes are MP3; the browser can decode them from
+        /// memory, which is why this path works where the local voice tool
+        /// cannot run. Distance uses the same curve as every other voice.
+        /// </summary>
+        internal static void PlayServerClip(byte[] mp3, int distance, float pan, uint serial)
+        {
+            var profile = GUO.Configuration.ProfileManager.CurrentProfile;
+
+            if (mp3 == null || mp3.Length < 1024 || profile == null || !profile.EnableSound
+                || !profile.ContentAudioEnabled || distance >= 24)
+            {
+                return;
+            }
+
+            _ = pan; // AudioStreamPlayer has no per-stream pan; centred for now.
+
+            float vol = VolumeFor(distance) * Math.Clamp(profile.VoiceVolume * 0.01f, 0f, 1f);
+            if (serial != 0)
+            {
+                vol *= MobileVolume(serial) * 0.01f;
+            }
+
+            if (vol <= 0f)
+            {
+                return;
+            }
+
+            long now = System.Environment.TickCount64;
+            long started = Stopwatch.GetTimestamp();
+            VoiceSlot slot = null;
+            VoiceSlot oldest = null;
+
+            // PORT DEVIATION (GUO): drop dead slots instead of keeping them at
+            // the cap (they would otherwise be stolen and crash on Play()).
+            for (int i = _players.Count - 1; i >= 0; i--)
+            {
+                VoiceSlot candidate = _players[i];
+                if (candidate.Player == null || !GodotObject.IsInstanceValid(candidate.Player))
+                {
+                    _players.RemoveAt(i);
+                    continue;
+                }
+
+                if (!candidate.Player.Playing && slot == null)
+                {
+                    slot = candidate;
+                }
+                else if (oldest == null || candidate.StartedMs < oldest.StartedMs)
+                {
+                    oldest = candidate;
+                }
+            }
+
+            if (slot == null && _players.Count < MaxConcurrentVoices)
+            {
+                AudioStreamPlayer created = AudioHost.CreatePlayer();
+                if (created != null)
+                {
+                    slot = new VoiceSlot { Player = created };
+                    _players.Add(slot);
+                }
+            }
+
+            if (slot == null)
+            {
+                slot = oldest;
+                if (slot == null)
+                {
+                    return;
+                }
+
+                slot.Player.Stop();
+            }
+
+            slot.StartedMs = now;
+            AudioStream previous = slot.Player.Stream;
+            slot.Player.Stream = new AudioStreamMP3 { Data = mp3 };
+            previous?.Dispose();
+            slot.Player.VolumeDb = vol >= 1f ? 0f : 20f * MathF.Log10(Math.Max(0.001f, vol));
+            slot.Player.Play();
+
+            double took = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
+            GUO.Utility.FrameWatch.Note(
+                $"play {(mp3.Length / 1024.0):0}KB decode={took:0}ms slots={_players.Count} vol={(int)(vol * 100)}%");
+
+            GD.Print($"[GUO] voice: shard clip ({(mp3.Length / 1024.0):0.0} KB, {distance} tiles, " +
+                     $"{(int)(vol * 100)}% volume, decode+start {took:0}ms)");
+        }
+
         private static void Play(Result r)
         {
             float vol = VolumeFor(r.Job.Distance);

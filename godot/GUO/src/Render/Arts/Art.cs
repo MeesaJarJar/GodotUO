@@ -40,9 +40,84 @@ namespace GUO.Renderer.Arts
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<Rid, Rid> _normalPageMap = new();
         internal const uint FlatNormalPixel = 0xFFFF8080u; // RGBA bytes 128,128,255,255
 
+        /// <summary>
+        /// Diagnostic: the packed height alpha at a page UV, from the normal
+        /// atlas CPU image (kept on desktop for the lazy-bake repair).
+        /// </summary>
+        internal static bool TrySampleNormalHeight(Rid artPage, Vector2 uv,
+            out int alpha, out int pageW, out int pageH)
+        {
+            alpha = 0; pageW = pageH = 0;
+            if (!_normalPageMap.TryGetValue(artPage, out Rid normalRid)
+                || !_normalPageTextures.TryGetValue(normalRid, out Texture2D normalPage)
+                || !TextureAtlas.TryGetPage(normalPage, out Image page, out _) || page == null)
+            {
+                return false;
+            }
+
+            pageW = page.GetWidth();
+            pageH = page.GetHeight();
+            int x = Math.Clamp((int)(uv.X * pageW), 0, pageW - 1);
+            int y = Math.Clamp((int)(uv.Y * pageH), 0, pageH - 1);
+            alpha = page.GetPixel(x, y).A8;
+            return true;
+        }
+
+        /// <summary>Max height alpha over a 3x3 sample of the sprite's UV box.</summary>
+        internal static bool TrySampleNormalHeightMax(Rid artPage, Vector2 uvMin, Vector2 uvMax,
+            out int maxAlpha, out int pageW, out int pageH)
+        {
+            maxAlpha = 0; pageW = pageH = 0;
+            bool any = false;
+            for (int iy = 0; iy < 3; iy++)
+            {
+                for (int ix = 0; ix < 3; ix++)
+                {
+                    Vector2 uv = new Vector2(
+                        Mathf.Lerp(uvMin.X, uvMax.X, (ix + 0.5f) / 3f),
+                        Mathf.Lerp(uvMin.Y, uvMax.Y, (iy + 0.5f) / 3f));
+                    if (!TrySampleNormalHeight(artPage, uv, out int a, out pageW, out pageH))
+                    {
+                        return false;
+                    }
+
+                    any = true;
+                    if (a > maxAlpha) maxAlpha = a;
+                }
+            }
+
+            return any;
+        }
+
+        // PORT DEVIATION (GUO): Stage 1 diagnostics + the lazy-bake repair.
+        // A page's Texture2D is kept so a freshly baked normal can be written
+        // into its existing rect; the worker only enqueues, the main thread
+        // drains, so no atlas state is touched off-thread.
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Rid, Texture2D> _normalPageTextures = new();
+        private static readonly System.Collections.Concurrent.ConcurrentQueue<(bool IsLand, ushort Graphic)> _normalRefresh = new();
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Rid, byte> _heightPagesLogged = new();
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Rid, byte> _missingNormalLogged = new();
+        private static long _heightSprites, _heightFlat;
+        private static readonly System.Collections.Generic.HashSet<string> _normalSourceLogged = new();
+        private static long _normalSourcesPng, _normalSourcesGenerated, _normalSourcesFlat;
+
         /// <summary>Normal page (RenderingServer RID) packed for an art page, if any.</summary>
         internal static bool TryGetNormalPage(Rid artPage, out Rid normalPage)
-            => _normalPageMap.TryGetValue(artPage, out normalPage);
+        {
+            if (_normalPageMap.TryGetValue(artPage, out normalPage))
+            {
+                return true;
+            }
+
+            // A missing page is legitimate (mobiles, HD/SR, gumps); say it once
+            // per art page so the owner can see which source the wall used.
+            if (artPage.IsValid && _missingNormalLogged.TryAdd(artPage, 0))
+            {
+                GD.Print($"[normal] no normal page for art RID={artPage.Id}; flat fallback");
+            }
+
+            return false;
+        }
         // END PORT DEVIATION (GUO)
         private readonly PixelPicker _picker = new PixelPicker();
         private readonly Rectangle[] _realArtBounds;
@@ -82,9 +157,13 @@ namespace GUO.Renderer.Arts
         {
             _artLoader = artLoader;
             _huesLoader = huesLoader;
-            _atlas = new TextureAtlas(4096, 4096, "art", dynamicPages: true);
+            _atlas = new TextureAtlas(4096, 4096, "art", dynamicPages: true, dropClosedPages: true);
             // PORT DEVIATION (GUO): same page geometry and packing as _atlas.
-            _normalAtlas = new TextureAtlas(4096, 4096, "normal-art", dynamicPages: true);
+            // The CPU copy is kept (desktop): a lazy MoGe bake can finish
+            // after the page was packed, and the normal/height block is then
+            // rewritten in place. The browser never samples normals.
+            _normalAtlas = new TextureAtlas(4096, 4096, "normal-art", dynamicPages: true,
+                dropClosedPages: !OperatingSystem.IsBrowser());
             _spriteInfos = new SpriteInfo[_artLoader.File.Entries.Length];
             _realArtBounds = new Rectangle[_spriteInfos.Length];
         }
@@ -693,10 +772,67 @@ namespace GUO.Renderer.Arts
             _normalQueued.Clear();
         }
 
-        /// <summary>Forgets one cached normal (the lazy MoGe worker wrote one).</summary>
+        /// <summary>
+        /// Forgets one cached normal (the lazy MoGe worker wrote one) and queues
+        /// the already-packed sprite for an in-place normal/height rewrite. The
+        /// worker thread only enqueues; the next Get() rewrites the page.
+        /// </summary>
         public void RefreshNormal(bool isLand, ushort graphic)
         {
-            _normalCache.Remove((isLand, graphic));
+            _normalRefresh.Enqueue((isLand, graphic));
+        }
+
+        // PORT DEVIATION (GUO): drain late bakes on the main thread. A sprite
+        // packed while its MoGe PNG did not exist got the flat block; the art
+        // page (and the chunk instance's texture) stays the same, so only the
+        // normal page's own rect is rewritten and re-uploaded.
+        private void DrainNormalRefresh()
+        {
+            while (_normalRefresh.TryDequeue(out var job))
+            {
+                RepackNormalInPlace(job.IsLand, job.Graphic);
+            }
+        }
+
+        private void RepackNormalInPlace(bool isLand, ushort graphic)
+        {
+            uint idx = isLand ? graphic : 0x4000u + graphic;
+            if (idx >= _spriteInfos.Length)
+            {
+                return;
+            }
+
+            ref SpriteInfo info = ref _spriteInfos[idx];
+            if (info.Texture == null)
+            {
+                // Not packed yet; the next Get() reads the finished PNG.
+                _normalCache.Remove((isLand, graphic));
+                return;
+            }
+
+            if (!_normalPageMap.TryGetValue(info.Texture.GetRid(), out Rid normalRid)
+                || !_normalPageTextures.TryGetValue(normalRid, out Texture2D normalPage))
+            {
+                return;
+            }
+
+            int w = info.UV.Width, h = info.UV.Height;
+            if (w <= 0 || h <= 0 || !_artLoader.TryGetNormalPath(isLand, graphic, out string path))
+            {
+                return;
+            }
+
+            var pixels = new uint[checked(w * h)];
+            pixels.AsSpan().Fill(FlatNormalPixel);
+            CopyNormalPixels(path, pixels, w, h);
+            PackNormalHeight(pixels, w, h, out int hMin, out int hMax, out float hMean,
+                out bool flat, out int nDevMax);
+            if (TextureAtlas.TryWriteRegion(normalPage, new Rectangle(info.UV.X, info.UV.Y, w, h), pixels))
+            {
+                _normalCache.Remove((isLand, graphic));
+                GD.Print($"[height] refreshed page={normalRid.Id} sprite={graphic} " +
+                    $"hMin={hMin} hMax={hMax} hMean={hMean:0.0} flat={flat} nDev={nDevMax}");
+            }
         }
 
         // PORT DEVIATION (GUO): packs one sprite's normal into the parallel
@@ -708,7 +844,13 @@ namespace GUO.Renderer.Arts
         {
             var pixels = new uint[checked(width * height)];
             pixels.AsSpan().Fill(FlatNormalPixel);
-            if (lookup && _artLoader.TryGetNormalPath(isLand, graphic, out string path))
+            // PORT DEVIATION (GUO): the baked-PNG case and the generated case
+            // take the SAME atlas path; the PNG bytes are copied here and the
+            // height is derived below. A sprite only bypasses this method when
+            // the renderer substitutes a standalone HD/SR/DLSS colour texture.
+            string path = null;
+            bool hasPng = lookup && _artLoader.TryGetNormalPath(isLand, graphic, out path);
+            if (hasPng)
             {
                 CopyNormalPixels(path, pixels, width, height);
             }
@@ -730,10 +872,165 @@ namespace GUO.Renderer.Arts
                 {
                 }
             }
+            // PORT DEVIATION (GUO): Stage 1 parallax needs a height field, but
+            // the bake (MoGe/Sobel) only produces slopes. Integrate them into
+            // the normal page's spare alpha channel here, once per sprite, so
+            // the peak-memory cost is one sprite's rect and the result lives in
+            // the atlas page that already exists. Flat/no map: alpha 0, which
+            // every POM reader treats as "no relief".
+            PackNormalHeight(pixels, width, height,
+                out int hMin, out int hMax, out float hMean, out bool flat, out int nDevMax);
             Texture2D page = atlas.AddSprite(pixels, width, height, out _);
             Rid artPageRid = artPage.GetRid(), normalPageRid = page.GetRid();
             if (artPageRid.IsValid && normalPageRid.IsValid)
                 _normalPageMap[artPageRid] = normalPageRid;
+            if (normalPageRid.IsValid)
+            {
+                _normalPageTextures[normalPageRid] = page;
+                _heightSprites++;
+                if (flat) _heightFlat++;
+                string source = hasPng ? "png"
+                    : (lookup && Configuration.ProfileManager.CurrentProfile?.SpeedModeNormalMaps == true)
+                        ? "generated" : "flat";
+                if (source == "png") _normalSourcesPng++;
+                else if (source == "generated") _normalSourcesGenerated++;
+                else _normalSourcesFlat++;
+                string key = (isLand ? "L" : "S") + graphic;
+                if (_normalSourceLogged.Count < 16 && _normalSourceLogged.Add(key))
+                {
+                    GD.Print($"[normal] sprite={key} source={source} " +
+                        $"normalPage={normalPageRid.Id}");
+                }
+
+                long total = _normalSourcesPng + _normalSourcesGenerated + _normalSourcesFlat;
+                if (total % 256 == 0)
+                {
+                    GD.Print($"[normal] sources png={_normalSourcesPng} " +
+                        $"generated={_normalSourcesGenerated} flat={_normalSourcesFlat} total={total}");
+                }
+
+                if (_heightPagesLogged.TryAdd(normalPageRid, 0))
+                {
+                    GD.Print($"[height] page={normalPageRid.Id} sprite={graphic} source={source} " +
+                        $"{width}x{height} hMin={hMin} hMax={hMax} hMean={hMean:0.0} " +
+                        $"flat={flat} nDev={nDevMax} sprites={_heightSprites} " +
+                        $"flatSprites={_heightFlat}");
+                }
+            }
+        }
+
+        // PORT DEVIATION (GUO): derives a relative height field from a
+        // tangent-space normal map and packs it into alpha (0 low, 255 high).
+        // The normal page's alpha was the source cutout mask; no shader reads
+        // it (the art atlas carries the cutout), so it is free for height.
+        //
+        // Slopes integrate as dh/dx = -nx/nz, dh/dy = -ny/nz. A prefix along x
+        // and along y, averaged, is the cheapest estimator that does not bias
+        // one axis; nz is floored so a grazing normal cannot explode. The
+        // result is normalised to the sprite's own min..max: bricks become
+        // high, mortar low. A map whose normals are all flat leaves a zero
+        // range and therefore alpha 0.
+        private static void PackNormalHeight(Span<uint> pixels, int width, int height,
+            out int hMin, out int hMax, out float hMean, out bool flat, out int nDevMax)
+        {
+            hMin = 0; hMax = 0; hMean = 0f; flat = true; nDevMax = 0;
+            int count = width * height;
+            if (count <= 0)
+            {
+                return;
+            }
+
+            // Diagnostics: how far the normal RGB is from the flat (128,128)
+            // direction. 0 means the page is genuinely flat, independent of
+            // the height alpha.
+            int dev = 0;
+            for (int i = 0; i < count; i++)
+            {
+                uint p = pixels[i];
+                int r = (int)(p & 0xFFu), g = (int)((p >> 8) & 0xFFu);
+                int d = Math.Max(Math.Abs(r - 128), Math.Abs(g - 128));
+                if (d > dev) dev = d;
+            }
+            nDevMax = dev;
+
+            // A single huge sprite must not allocate megabytes on a draw.
+            const int HeightTexelCap = 1024 * 1024;
+            if (count > HeightTexelCap)
+            {
+                for (int i = 0; i < pixels.Length; i++)
+                    pixels[i] &= 0x00FFFFFFu;
+                return;
+            }
+
+            float[] h = System.Buffers.ArrayPool<float>.Shared.Rent(count);
+            try
+            {
+                for (int y = 0; y < height; y++)
+                {
+                    int row = y * width;
+                    float acc = 0f;
+                    for (int x = 0; x < width; x++)
+                    {
+                        uint p = pixels[row + x];
+                        float nx = (p & 0xFFu) * (2f / 255f) - 1f;
+                        float nz = ((p >> 16) & 0xFFu) * (2f / 255f) - 1f;
+                        acc += -nx / MathF.Max(nz, 0.15f);
+                        h[row + x] = acc;
+                    }
+                }
+
+                for (int x = 0; x < width; x++)
+                {
+                    float acc = 0f;
+                    for (int y = 0; y < height; y++)
+                    {
+                        int i = y * width + x;
+                        uint p = pixels[i];
+                        float ny = ((p >> 8) & 0xFFu) * (2f / 255f) - 1f;
+                        float nz = ((p >> 16) & 0xFFu) * (2f / 255f) - 1f;
+                        acc += -ny / MathF.Max(nz, 0.15f);
+                        h[i] += acc;
+                    }
+                }
+
+                float min = float.MaxValue, max = float.MinValue;
+                for (int i = 0; i < count; i++)
+                {
+                    float v = h[i];
+                    if (v < min) min = v;
+                    if (v > max) max = v;
+                }
+
+                float range = max - min;
+                if (!(range > 1e-4f))
+                {
+                    for (int i = 0; i < pixels.Length; i++)
+                        pixels[i] &= 0x00FFFFFFu;
+                    return;
+                }
+
+                float inv = 255f / range;
+                int aMin = 255, aMax = 0;
+                long aSum = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    int a = (int)((h[i] - min) * inv + 0.5f);
+                    a = a < 0 ? 0 : a > 255 ? 255 : a;
+                    if (a < aMin) aMin = a;
+                    if (a > aMax) aMax = a;
+                    aSum += a;
+                    pixels[i] = (pixels[i] & 0x00FFFFFFu) | ((uint)a << 24);
+                }
+
+                hMin = aMin;
+                hMax = aMax;
+                hMean = (float)aSum / count;
+                flat = aMin == aMax;
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<float>.Shared.Return(h);
+            }
         }
 
         // PORT DEVIATION (GUO): the baked normal is data, never colour: the
@@ -831,6 +1128,9 @@ namespace GUO.Renderer.Arts
 
         private ref readonly SpriteInfo Get(uint idx)
         {
+            // PORT DEVIATION (GUO): late normal bakes update their existing
+            // normal page here, on the main thread, before this draw reads it.
+            DrainNormalRefresh();
             if (idx >= _spriteInfos.Length)
                 return ref SpriteInfo.Empty;
 
@@ -865,7 +1165,8 @@ namespace GUO.Renderer.Arts
                 // PORT DEVIATION (GUO): the same sprite, same size, same order
                 // into the normal atlas, so the two pack identically.
                 TextureAtlas normalAtlas = idx < 0x4000 && MergedLand.Array
-                    ? _normalLandAtlas ??= new TextureAtlas(4096, 4096, "normal-land")
+                    ? _normalLandAtlas ??= new TextureAtlas(4096, 4096, "normal-land",
+                        dynamicPages: true, dropClosedPages: !OperatingSystem.IsBrowser())
                     : _normalAtlas;
                 bool normalLookup = idx < 0x4000 || idx - 0x4000 <= ushort.MaxValue;
                 ushort normalGraphic = !normalLookup ? (ushort)0
@@ -912,7 +1213,10 @@ namespace GUO.Renderer.Arts
             // PORT DEVIATION (GUO): lazy MoGe normal generation. This runs for
             // every sprite every frame, but only the dictionary lookups when
             // the option is on; the native pixels are re-read once per sprite.
-            if (Configuration.ProfileManager.CurrentProfile?.SpeedModeNormalMaps == true)
+            // The browser has no depth renderer to consume them, so it never
+            // pays for them.
+            if (!OperatingSystem.IsBrowser()
+                && Configuration.ProfileManager.CurrentProfile?.SpeedModeNormalMaps == true)
             {
                 EnsureNormalQueued(idx);
             }
@@ -922,22 +1226,41 @@ namespace GUO.Renderer.Arts
 
         private readonly System.Collections.Generic.HashSet<uint> _normalQueued = new();
 
-        private void EnsureNormalQueued(uint idx)
+        private void EnsureNormalQueued(uint idx) => EnsureNormalQueuedResult(idx);
+
+        /// <summary>
+        /// PORT DEVIATION (GUO): staff tool entry point — asks for one static's
+        /// normal exactly the way the draw path does, and says whether a job
+        /// was actually enqueued.
+        /// </summary>
+        internal bool EnsureNormalFor(ushort graphic) => EnsureNormalQueuedResult(0x4000u + graphic);
+
+        /// <summary>Static normal already baked on disk (the loader's index).</summary>
+        internal bool NormalBaked(ushort graphic)
+            => _artLoader.TryGetNormalPath(false, graphic, out _);
+
+        /// <summary>Allows a cleared cache entry to be queued again.</summary>
+        internal void ForgetNormalQueued(ushort graphic) => _normalQueued.Remove(0x4000u + graphic);
+
+        /// <summary>Pages the normal atlas currently holds (cheap).</summary>
+        internal int NormalAtlasPageCount => _normalAtlas.PageCount;
+
+        private bool EnsureNormalQueuedResult(uint idx)
         {
             bool isLand = idx < 0x4000;
             uint off = isLand ? idx : idx - 0x4000;
             if (off > ushort.MaxValue)
             {
-                return;
+                return false;
             }
             ushort graphic = (ushort)off;
             if (_artLoader.TryGetNormalPath(isLand, graphic, out _))
             {
-                return;
+                return false;
             }
             if (!_normalQueued.Add(idx))
             {
-                return;
+                return false;
             }
             try
             {
@@ -945,11 +1268,13 @@ namespace GUO.Renderer.Arts
                 if (native.Width > 0 && native.Height > 0 && !native.Pixels.IsEmpty)
                 {
                     Normals.NormalWorker.Enqueue(isLand, graphic, native.Width, native.Height, native.Pixels.ToArray());
+                    return true;
                 }
             }
             catch
             {
             }
+            return false;
         }
 
         /// <summary>

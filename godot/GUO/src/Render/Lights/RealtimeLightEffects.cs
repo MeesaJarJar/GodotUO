@@ -27,6 +27,12 @@ namespace GUO.Renderer.Lights
         /// <summary>World offers plus temporary sources may never exceed the classic cap.</summary>
         public const int FrameLightCap = GUO.Assets.LightsLoader.MAX_LIGHTS_DATA_INDEX_COUNT;
 
+        /// <summary>
+        /// The pointer light's source id. Fixed: it is one logical light whose
+        /// position changes, never a new light per tile.
+        /// </summary>
+        internal const uint CursorSourceId = 0xFFFFFFFEu;
+
         /// <summary>Longest a temporary light may last, ms.</summary>
         public const uint MaxDurationMs = 60_000;
 
@@ -57,6 +63,107 @@ namespace GUO.Renderer.Lights
         // repeatedly, which read as flicker.
         private static Entry _cursor;
         private static bool _cursorOn;
+
+        /// <summary>
+        /// Frame-based hysteresis for the pointer's hover pick. <c>SelectedObject</c>
+        /// is rebuilt from what was drawn under the mouse every frame; an animated
+        /// sprite's alpha or a depth tie can flip it frame to frame. The cursor
+        /// light then jumps between two tiles, and the lamp it lands on gains and
+        /// loses a pool every other frame: a lamp that flickers.
+        ///
+        /// A candidate must be the same target for <c>frames</c> consecutive
+        /// frames before it wins. Identity is the object reference, never a hash:
+        /// two different objects cannot compare equal. The frame number is
+        /// explicit, so a second call in the same frame (two draw paths, a
+        /// rebuild) cannot shorten the count; and the answer is identical for
+        /// every call in a frame.
+        /// </summary>
+        internal struct PickHysteresis
+        {
+            private object _candidate;
+            private ulong _firstFrame;
+            private bool _has;
+
+            internal object Candidate => _candidate;
+
+            /// <summary>True on the frame the candidate becomes <c>frames</c> frames old.</summary>
+            internal bool Accept(object candidate, ulong frame, int frames = 3)
+            {
+                if (!_has || !ReferenceEquals(candidate, _candidate))
+                {
+                    _candidate = candidate;
+                    _firstFrame = frame;
+                    _has = true;
+                }
+
+                return frame >= _firstFrame && frame - _firstFrame + 1 >= (ulong)Math.Max(1, frames);
+            }
+
+            internal void Reset()
+            {
+                _candidate = null;
+                _firstFrame = 0;
+                _has = false;
+            }
+        }
+
+        /// <summary>
+        /// The pointer light's held hover target, fed once per frame. The hover
+        /// pick (<c>SelectedObject</c>) is rebuilt only when the render list is
+        /// gathered: the gather is cached while nothing structural moves, and
+        /// the world draw clears the pick every frame. So on most frames the
+        /// pick is not "nothing under the mouse", it is "not asked". Feeding
+        /// those frames as a null pick dropped the light for a frame and put it
+        /// back on the next gather — the flicker on every mouse move.
+        ///
+        /// A frame is <c>fresh</c> only when the pick was actually rebuilt. A
+        /// fresh null must repeat <c>misses</c> times before the target is let
+        /// go (moving onto empty ground still clears it, ~60 ms later); a fresh
+        /// sighting is subject to the same <see cref="PickHysteresis"/> as
+        /// before. A frame that is not fresh changes nothing at all.
+        /// </summary>
+        internal struct CursorPickHold
+        {
+            private PickHysteresis _pick;
+            private object _target;
+            private int _miss;
+
+            internal object Target => _target;
+
+            /// <summary>
+            /// One frame. <paramref name="fresh"/> is true when the hover pick
+            /// was rebuilt this frame. True when a target is held; <paramref
+            /// name="accepted"/> is true on the frame a new one wins.
+            /// </summary>
+            internal bool Update(bool fresh, object hovered, ulong frame, out bool accepted,
+                int frames = 3, int misses = 3)
+            {
+                accepted = false;
+                if (!fresh) return _target != null; // Cached render list: no new answer.
+
+                if (hovered != null)
+                {
+                    _miss = 0;
+                    accepted = _pick.Accept(hovered, frame, frames);
+                    if (accepted) _target = hovered;
+                }
+                else if (++_miss >= Math.Max(1, misses))
+                {
+                    _pick.Reset();
+                    _target = null;
+                    _miss = 0;
+                }
+
+                return _target != null;
+            }
+
+            internal void Reset()
+            {
+                _pick.Reset();
+                _target = null;
+                _miss = 0;
+            }
+        }
 
         public static void SetCursor(float x, float y, int z, int radius, Color color,
             LightCurve curve = LightCurve.E, float energy = RealtimeLightField.Energy)
@@ -211,7 +318,8 @@ namespace GUO.Renderer.Lights
                 float energy = e.Energy * Strength(in e, now);
                 if (energy <= 0f) continue;
                 float fadeIn = Math.Clamp((now - e.Start) / 1000f, 0f, 1f);
-                into[start + n++] = new RealtimeLightField.Source(e.X, e.Y, e.Z, e.Radius, e.Color, curve: e.Curve, energy: energy * fadeIn);
+                into[start + n++] = new RealtimeLightField.Source(e.X, e.Y, e.Z, e.Radius, e.Color, curve: e.Curve,
+                    energy: energy * fadeIn, id: (uint)e.Handle);
             }
 
             if (_cursorOn && start + n < end)
@@ -229,7 +337,7 @@ namespace GUO.Renderer.Lights
                 int sy = (int)MathF.Floor(fy * 0.5f) * 2;
                 into[start + n++] = new RealtimeLightField.Source(sx, sy, _cursor.Z,
                     _cursor.Radius, _cursor.Color, fx - sx, fy - sy,
-                    curve: _cursor.Curve, energy: _cursor.Energy);
+                    curve: _cursor.Curve, energy: _cursor.Energy, id: CursorSourceId);
             }
 
             return n;

@@ -22,6 +22,9 @@ internal sealed partial class OrderedWorldCapture : IDisposable
     internal static long ReferencedQuads, DynamicCaptureBytes, ReplayedQuads;
     internal static string LastFallback;
     internal static bool LastFrameOnPass;
+    /// <summary>PORT DEVIATION (GUO): the render thread's per-frame verdict on whether
+    /// the speed light was composed. Unlike LastFrameOnPass it is not reset by Begin.</summary>
+    internal static bool LastFrameLit;
     // GUO task 1136: written by the render thread (and Fallback/Retire/Dispose), read by the
     // game thread while it records the next frame's views. Volatile int; see GuoEffectPolicy.
     private static int _lastFrameEnhancedLit;
@@ -60,6 +63,10 @@ internal sealed partial class OrderedWorldCapture : IDisposable
     private bool _haveOffset;
     private int _batchArtCount, _textureRuns;
     private OrderedWorldDevice.Textures _lastTextures;
+    // The size whose device init failed and why; retrying the same size every
+    // frame recompiles the shader and reallocates the pass for nothing.
+    private Vector2I _initFailureSize;
+    private string _initFailureReason;
     private Texture2D _hue, _light;
     private Rid _hueRid, _lightRid;
     private Rid _canvas, _presenter;
@@ -537,8 +544,31 @@ internal sealed partial class OrderedWorldCapture : IDisposable
             var size = new Vector2I((int)_push.Screen.X, (int)_push.Screen.Y);
             if (_device.Size != size)
             {
+                // PORT DEVIATION (GUO): a shader/pipeline failure repeats every
+                // frame otherwise: the failed init leaves no target, the next
+                // frame retries, recompiles and reallocates. Remember the failure
+                // for this size and keep the canvas until the size changes.
+                if (_initFailureReason != null && _initFailureSize == size)
+                {
+                    // Throw so the outer catch replays this frame's canvas; a bare
+                    // return would leave the world unpainted.
+                    throw new InvalidOperationException(_initFailureReason);
+                }
+
+                Renderer.Lights.LightFrameTrace.Note("device",
+                    $"reinit {size.X}x{size.Y} (was {_device.Size.X}x{_device.Size.Y})");
                 _device.DisposeRT(false);
-                _device.InitializeRT(size, _vertexSource, _fragmentSource, _residentVertexSource);
+                try
+                {
+                    _device.InitializeRT(size, _vertexSource, _fragmentSource, _residentVertexSource);
+                    _initFailureReason = null;
+                }
+                catch (Exception error)
+                {
+                    _initFailureReason = error.Message;
+                    _initFailureSize = size;
+                    throw;
+                }
             }
             if (InjectFailure == 1) throw new InvalidOperationException("injected before upload");
             long rtStart = GUO.Utility.RuntimeTimings.Now();
@@ -590,6 +620,7 @@ internal sealed partial class OrderedWorldCapture : IDisposable
             RenderingServer.CanvasItemSetVisible(_canvas, !success);
             RenderingServer.CanvasItemSetVisible(_presenter, success);
             bool lit=success && SpeedLights!=null && _device.SpeedLightReady;
+            LastFrameLit=lit;
             if(SpeedClassicCompose.IsValid) RenderingServer.CanvasItemSetVisible(SpeedClassicCompose,!lit);
             if(SpeedCompose.IsValid) RenderingServer.CanvasItemSetVisible(SpeedCompose,lit);
             LastFrameOnPass = success;

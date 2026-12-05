@@ -30,9 +30,7 @@ internal static class SpeedModeBindings
     }
 
     // The light producer calls after its target renders and before compose.
-    // Origin and Surface are retained from the same surface ticket. Weather's
-    // WaterRender.BindLightTarget(batcher, texture, bounds, ambient) can consume
-    // Current.Origin without changing its agreed four-argument signature.
+    // Origin and Surface are retained from the same surface ticket.
     internal static void PublishLight(object owner, Texture2D texture, Vector4 bounds, Vector3 ambient)
     {
         if (!ReferenceEquals(owner,_owner) || Current.Surface==null)

@@ -24,6 +24,13 @@ internal static class CloudLighting
 
     internal static Sky Resolve(World world, Profile profile, float ambient)
     {
+        // PORT DEVIATION (GUO): the simulated day also owns the cloud/fog
+        // brightness; the shard clock is the fallback when auto is off.
+        if (!OperatingSystem.IsBrowser() && profile != null && profile.SpeedModeTimeOfDayAuto)
+        {
+            return new(FromMinute((int)MathF.Round(profile.SpeedModeTimeOfDay * 60f)),
+                "time-of-day");
+        }
 #if GUO_LABS
         if (GUO.Labs.LightingClock.LightingTestClock.TryMinute(profile, out int testMinute))
             return new(FromMinute(testMinute), "local-test-clock");

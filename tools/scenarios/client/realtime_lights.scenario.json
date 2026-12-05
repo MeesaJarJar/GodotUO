@@ -1,6 +1,6 @@
 {
   "id": "client.realtime.lights",
-  "title": "Realtime lights: default off, ambient ramp, walls block, reach cache, roof dim",
+  "title": "Realtime lights: default off, ambient ramp, walls block, reach cache, roof dim, GPU/CPU field parity",
   "surface": "client",
   "requires": {"build": "debug"},
   "timeouts": {"step_s": 60, "run_s": 180},
@@ -8,6 +8,6 @@
     {"id": "launch", "do": {"kind": "launch", "args": ["--realtime-lights-probe"], "settings": {"autologin": false, "username": "", "password": ""}},
      "say": "Check the tile-grid light field without game data (ADR-0039).",
      "expect": {"log.contains": "[Realtime lights] PASS", "within_s": 45}},
-    {"id": "summary", "do": {"kind": "note", "text": "Default-off persistence, day/dusk/night ambient, the tiledata blocking rule, a wall blocking and a gap passing light, falloff to zero at the radius, cache hit and invalidation, roof dim by day only. A lit room by night and the classic frame with the option off are rendered evidence runs."}}
+    {"id": "summary", "do": {"kind": "note", "text": "Default-off persistence, day/dusk/night ambient, the tiledata blocking rule, a wall blocking and a gap passing light, falloff to zero at the radius, cache hit and invalidation, roof dim by day only. The GPU field fixture compares the compute field to the CPU RGBA8 field (max channel diff 0 when a local RenderingDevice exists) and requires the null-device fallback; the gump Cell readout is checked after a GPU-only prepare. A pointer-light fixture runs 100 frames of a cursor moving one sub-tile per frame with the hover pick rebuilt only on one frame in three: the cursor source stays present with its fixed id and no energy dip, and is only released after three fresh pick misses. A lit room by night and the classic frame with the option off are rendered evidence runs."}}
   ]
 }

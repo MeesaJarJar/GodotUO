@@ -92,6 +92,10 @@ namespace GUO.Game.GameObjects
 
             DrawStaticAnimated(batcher, graphic, posX, posY, hueVec, false, depth);
 
+            // PORT DEVIATION (GUO): staff Normals overlay (no-op unless the
+            // gump is open and this art has a baked normal).
+            DrawNormalOverlay(batcher, graphic, posX, posY, depth);
+
             // PORT DEVIATION (GUO): not when the sort already added it.
             if (ItemData.IsLight && !InChunkMesh && !GUO.Game.Map.ChunkMesh.UpstreamWouldMesh(this, ref ItemData))
             {

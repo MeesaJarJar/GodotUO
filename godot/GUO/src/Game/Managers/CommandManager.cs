@@ -97,6 +97,89 @@ namespace GUO.Game.Managers
                 {
                 }
             });
+            // PORT DEVIATION (GUO): static relief strength for the speed-mode
+            // art-normal path (ADR-0048). 1 is the baked slope, 3 the default;
+            // sweep 1..8 to pick the look. Session only, never saved.
+            Register("normalstrength", s =>
+            {
+                if (s != null && s.Length > 0
+                    && float.TryParse(s[0], System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float value))
+                {
+                    float clamped = Math.Clamp(value,
+                        GUO.Renderer.DepthWorld.OrderedWorldDevice.MinNormalStrength,
+                        GUO.Renderer.DepthWorld.OrderedWorldDevice.MaxNormalStrength);
+                    GUO.Renderer.DepthWorld.OrderedWorldDevice.NormalStrength = clamped;
+                    GameActions.Print(_world,
+                        $"Normal strength: {clamped:0.##} (0 = class facing, 1 = baked slope, " +
+                        $"default {GUO.Renderer.DepthWorld.OrderedWorldDevice.DefaultNormalStrength:0.##}; " +
+                        "needs enhanced lighting and normal-map facing).");
+                }
+                else
+                {
+                    GameActions.Print(_world,
+                        $"Normal strength: {GUO.Renderer.DepthWorld.OrderedWorldDevice.NormalStrength:0.##}. " +
+                        "Use -normalstrength 3 (0.." +
+                        $"{GUO.Renderer.DepthWorld.OrderedWorldDevice.MaxNormalStrength:0}; 0 turns it off).");
+                }
+            });
+            // PORT DEVIATION (GUO): Stage 1 parallax occlusion on statics.
+            // 0 is off; the default when the flag is given is 0.35. Session
+            // only, and ignored unless normal-map facing is on.
+            Register("parallax", s =>
+            {
+                if (s != null && s.Length > 0
+                    && float.TryParse(s[0], System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float value))
+                {
+                    float clamped = Math.Clamp(value, 0f, 1f);
+                    GUO.Renderer.DepthWorld.OrderedWorldDevice.ParallaxDepth = clamped;
+                    GameActions.Print(_world,
+                        $"Parallax: {clamped:0.##} (0 off; 0.2-0.5 sensible; " +
+                        "needs enhanced lighting and normal-map facing).");
+                }
+                else
+                {
+                    GameActions.Print(_world,
+                        $"Parallax: {GUO.Renderer.DepthWorld.OrderedWorldDevice.ParallaxDepth:0.##}. " +
+                        "Use -parallax 0.35 (0..1; 0 turns it off).");
+                }
+            });
+            // PORT DEVIATION (GUO): Stage 1 displacement mapping on statics.
+            // 0 is off; 1 extrudes a full-height texel by ~10 screen pixels.
+            // Session only, and ignored unless normal-map facing is on.
+            Register("displacement", s =>
+            {
+                if (s != null && s.Length > 0
+                    && float.TryParse(s[0], System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float value))
+                {
+                    float clamped = Math.Clamp(value, 0f,
+                        GUO.Renderer.DepthWorld.OrderedWorldDevice.MaxDisplacementScale);
+                    GUO.Renderer.DepthWorld.OrderedWorldDevice.DisplacementScale = clamped;
+                    GameActions.Print(_world,
+                        $"Displacement: {clamped:0.##} (0 off; 1 = ~10 px at full height; " +
+                        "needs enhanced lighting and normal-map facing).");
+                }
+                else
+                {
+                    GameActions.Print(_world,
+                        $"Displacement: {GUO.Renderer.DepthWorld.OrderedWorldDevice.DisplacementScale:0.##}. " +
+                        "Use -displacement 1 (0..2; 0 turns it off).");
+                }
+            });
+            // PORT DEVIATION (GUO): staff lighting lab gump.
+            Register("lightlab", _ =>
+            {
+                UIManager.Add(new LightingLabGump(_world));
+                GameActions.Print(_world, "Lighting lab opened.");
+            });
+            // PORT DEVIATION (GUO): staff normal-bake gump.
+            Register("normalsgump", _ =>
+            {
+                UIManager.Add(new NormalsGump(_world));
+                GameActions.Print(_world, "Normals gump opened.");
+            });
             // PORT DEVIATION (GUO): quick light-range setter for testing.
             Register("lightrange", s =>
             {
@@ -147,6 +230,38 @@ namespace GUO.Game.Managers
                 Godot.Engine.MaxFps = cap;
                 var vsync = Godot.DisplayServer.WindowGetVsyncMode();
                 GameActions.Print(_world, $"Frame cap: {(cap == 0 ? "off" : cap.ToString())} (vsync {vsync}).");
+            });
+            // PORT DEVIATION (GUO): diagnostic probe — can many quads sample a
+            // Texture2DArray by per-vertex layer as one canvas draw command?
+            // Console lines are prefixed [batchprobe].
+            Register("batchprobe", s =>
+            {
+                GUO.Renderer.BatchProbe.Toggle(_world);
+                GameActions.Print(_world, $"Batch probe: {(GUO.Renderer.BatchProbe.Enabled ? "on" : "off")} (console [batchprobe]).");
+            });
+            // PORT DEVIATION (GUO): Stage A of the layered-atlas rework. The
+            // runs --batched-world gathers go out as one ArrayMesh each instead
+            // of one triangle array; same quads, same order, same texture.
+            Register("meshbatch", s =>
+            {
+                GUO.Renderer.UltimaBatcher2D.MeshBatchWorld = !GUO.Renderer.UltimaBatcher2D.MeshBatchWorld;
+                GameActions.Print(_world,
+                    $"Mesh batch: {(GUO.Renderer.UltimaBatcher2D.MeshBatchWorld ? "on" : "off")} (batched sprite runs as canvas meshes).");
+            });
+            // PORT DEVIATION (GUO): Stage B of the layered-atlas rework. The
+            // run's pages are the layers of one Texture2DArray, so a texture
+            // change no longer ends a run. Implies -meshbatch; turning it off
+            // leaves -meshbatch as it is.
+            Register("meshbatch-array", s =>
+            {
+                GUO.Renderer.UltimaBatcher2D.MeshBatchArray = !GUO.Renderer.UltimaBatcher2D.MeshBatchArray;
+                if (GUO.Renderer.UltimaBatcher2D.MeshBatchArray)
+                {
+                    GUO.Renderer.UltimaBatcher2D.MeshBatchWorld = true;
+                }
+
+                GameActions.Print(_world,
+                    $"Mesh batch array: {(GUO.Renderer.UltimaBatcher2D.MeshBatchArray ? "on" : "off")} (sprite runs draw every atlas page from one texture array).");
             });
             Register("gumpcapture", _ => GUO.UI.Authoring.GumpCapture.SaveOpen(_world));
             Register("gumpapply", args => GUO.UI.Authoring.GumpCapture.ApplyFile(_world, args));

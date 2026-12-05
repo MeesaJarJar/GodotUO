@@ -47,9 +47,11 @@ internal partial class GameScene
             var origin = SpeedModeCameraOrigin();
             var size = new Vector2I(worldTarget.Width, worldTarget.Height);
             var sky = CloudLighting.Resolve(_world, profile, RealtimeAmbientLevel());
+            float weatherWind = (_world?.Weather.Wind ?? 0) / 4f;
+            float wind = weatherWind + (profile?.WindStrength ?? 0f) * (weatherWind == 0f ? 0.4f : weatherWind);
             _speedCloudPass.Bind(size, new Vector3(origin.X, origin.Y, player.Z),
                 new SpeedModeCloudView(true, Camera.Zoom, altitude),
-                GUO.Renderer.Water.WaterRender.Wind(_world, profile), Time.Ticks / 1000.0, sky.Daylight);
+                wind, Time.Ticks / 1000.0, sky.Daylight);
             if (!_speedCloudPass.Visible || _speedCloudPass.Material is not ShaderMaterial material || material.Shader == null)
             {
                 ResetSpeedClouds(); return;

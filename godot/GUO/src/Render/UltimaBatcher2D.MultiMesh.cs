@@ -133,7 +133,7 @@ namespace GUO.Renderer
                 return false;
             }
 
-            if (BatchedWorld || _mirroring
+            if (RunBatching || _mirroring
                 || _mmMaterial == null || !ReferenceEquals(_itemMaterial, _mmMaterial)
                 || destinationW <= 0f || destinationH <= 0f || sourceW <= 0f || sourceH <= 0f)
             {
@@ -162,7 +162,7 @@ namespace GUO.Renderer
         /// </summary>
         private bool TryAppendMultiMeshAffine(Texture2D texture, Vector2 axisX, Vector2 axisY, Vector2 origin, Rect2 region, Color modulate)
         {
-            if (BatchedWorld || _mirroring || _mmMaterial == null || !ReferenceEquals(_itemMaterial, _mmMaterial)
+            if (RunBatching || _mirroring || _mmMaterial == null || !ReferenceEquals(_itemMaterial, _mmMaterial)
                 || region.Size.X <= 0f || region.Size.Y <= 0f)
             {
                 MultiMeshFallbacks++;

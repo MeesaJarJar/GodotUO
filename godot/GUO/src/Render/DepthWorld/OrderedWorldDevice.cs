@@ -100,6 +100,50 @@ internal sealed partial class OrderedWorldDevice
     public Vector2I Size { get; private set; }
     private RD _rd;
     private Rid _shader, _pipeline, _color, _framebuffer, _sampler, _storage, _orderStorage, _stateStorage, _storageSet;
+
+    // PORT DEVIATION (GUO): Stage 1 parallax occlusion on statics. 0 is off.
+    // Session only: -parallax <0..1> or --parallax [value] set it, and it is
+    // ignored unless SpeedModeNormalMaps is on. The wall assumption is the
+    // fixed iso camera looking at a SE-facing face (see the shaders).
+    internal static float ParallaxDepth;
+    internal const float DefaultParallaxDepth = 0.35f;
+
+    // PORT DEVIATION (GUO): Stage 1 displacement mapping. The colour vertex
+    // shaders expand each static quad into a DisplacementSteps x
+    // DisplacementSteps grid and move the vertices along the assumed wall
+    // face by height * scale. 0 is off (the base pipeline, no extra vertices).
+    internal static float DisplacementScale;
+    internal const float DefaultDisplacementScale = 1f;
+    internal const float MaxDisplacementScale = 2f;
+    // Compile-time for the displaced variant; --displacement-steps N at start.
+    internal static int DisplacementSteps = 8;
+    private string _vertexGlsl, _fragmentGlsl, _residentVertexGlsl;
+    private Rid _displacedShader, _displacedResidentShader;
+    private Rid _displacedPipeline, _displacedResidentPipeline;
+    // Change-only diagnostic and the per-frame answer the light pass reads.
+    private static string _lastDisplacementState;
+    private static string _lastDisplacementError;
+    private bool _displacementActive;
+    // The grid size the displaced variants were compiled with.
+    private int _displacedSteps;
+
+    private static float EffectiveParallax()
+        => ParallaxDepth > 0f
+            && Configuration.ProfileManager.CurrentProfile?.SpeedModeNormalMaps == true
+            ? Math.Clamp(ParallaxDepth, 0f, 1f)
+            : 0f;
+
+    private static float EffectiveDisplacement()
+        => DisplacementScale > 0f
+            && Configuration.ProfileManager.CurrentProfile?.SpeedModeNormalMaps == true
+            ? Math.Clamp(DisplacementScale, 0f, MaxDisplacementScale)
+            : 0f;
+
+    // 1x1 flat normal + zero height for an art page with no packed normal page.
+    private Rid _flatNormal;
+    // One vec4: x = parallax depth (0 off), yzw reserved. Set 0 binding 3 of the
+    // colour pipelines; the fragment reads it to gate the POM loop.
+    private Rid _parallaxBuffer;
     private Rid _retiredColor;
     // ADR-0044 Depth World: a depth attachment, and chunk land/statics drawn
     // from resident buffers by a second pipeline before the ordered stream.
@@ -135,6 +179,8 @@ internal sealed partial class OrderedWorldDevice
     public void InitializeRT(Vector2I size, string vertexGlsl, string fragmentGlsl, string residentVertexGlsl = null)
     {
         _depthMode = residentVertexGlsl != null;
+        _vertexGlsl = vertexGlsl; _fragmentGlsl = fragmentGlsl;
+        _residentVertexGlsl = residentVertexGlsl;
         if (_color.IsValid || _shader.IsValid)
             throw new InvalidOperationException("Retire the previous target before initialization.");
         if (size.X <= 0 || size.Y <= 0) throw new ArgumentOutOfRangeException(nameof(size));
@@ -153,12 +199,13 @@ internal sealed partial class OrderedWorldDevice
             || Marshal.OffsetOf<State>(nameof(State.Yy)).ToInt32() != 20
             || Marshal.OffsetOf<State>(nameof(State.OriginY)).ToInt32() != 24)
             throw new InvalidOperationException("CPU/shader layout mismatch.");
-        // Four literal art bindings plus hue/light. No descriptor-indexing extension.
-        if (_rd.LimitGet(RD.Limit.MaxTexturesPerUniformSet) < ArtSlots + 2
-            || _rd.LimitGet(RD.Limit.MaxSamplersPerUniformSet) < ArtSlots + 2
-            || _rd.LimitGet(RD.Limit.MaxTexturesPerShaderStage) < ArtSlots + 2
-            || _rd.LimitGet(RD.Limit.MaxSamplersPerShaderStage) < ArtSlots + 2)
-            throw new NotSupportedException("Six texture/sampler descriptors are required; use canvas.");
+        // Four literal art bindings, their four parallel normal/height pages,
+        // plus hue/light. No descriptor-indexing extension.
+        if (_rd.LimitGet(RD.Limit.MaxTexturesPerUniformSet) < ArtSlots * 2 + 2
+            || _rd.LimitGet(RD.Limit.MaxSamplersPerUniformSet) < ArtSlots * 2 + 2
+            || _rd.LimitGet(RD.Limit.MaxTexturesPerShaderStage) < ArtSlots * 2 + 2
+            || _rd.LimitGet(RD.Limit.MaxSamplersPerShaderStage) < ArtSlots * 2 + 2)
+            throw new NotSupportedException("Ten texture/sampler descriptors are required; use canvas.");
         Size = size;
         try
         {
@@ -178,6 +225,24 @@ internal sealed partial class OrderedWorldDevice
             var initialTextureData = new Godot.Collections.Array<byte[]>();
             _color = _rd.TextureCreate(format, view, initialTextureData);
             Require(_color, "color texture");
+            // PORT DEVIATION (GUO): Stage 1 parallax fallback. RGBA8 (128,128,255)
+            // is the flat normal; alpha 0 is "no height", so a sprite with no
+            // packed normal page cannot invent relief. Bound to all four normal
+            // slots of such a page, exactly as the surface pass does.
+            using var flatFormat = new RDTextureFormat
+            {
+                Format = RD.DataFormat.R8G8B8A8Unorm, Width = 1, Height = 1, Depth = 1,
+                ArrayLayers = 1, Mipmaps = 1, TextureType = RD.TextureType.Type2D,
+                Samples = RD.TextureSamples.Samples1,
+                UsageBits = RD.TextureUsageBits.SamplingBit | RD.TextureUsageBits.CanCopyFromBit,
+                IsDiscardable = false,
+            };
+            _flatNormal = _rd.TextureCreate(flatFormat, view,
+                new Godot.Collections.Array<byte[]> { new byte[] { 128, 128, 255, 0 } });
+            Require(_flatNormal, "flat normal/height texture");
+            _parallaxBuffer = _rd.StorageBufferCreate(16, ReadOnlySpan<byte>.Empty,
+                (RD.StorageBufferUsage)0, (RD.BufferCreationBits)0);
+            Require(_parallaxBuffer, "parallax parameter buffer");
             var attachments = new Godot.Collections.Array<Rid> { _color };
             if (_depthMode)
             {
@@ -316,7 +381,9 @@ internal sealed partial class OrderedWorldDevice
         order.AddId(_orderStorage);
         using var state = new RDUniform { UniformType = RD.UniformType.StorageBuffer, Binding = 2 };
         state.AddId(_stateStorage);
-        var uniforms = new Godot.Collections.Array<RDUniform> { u, order, state };
+        using var parallax = new RDUniform { UniformType = RD.UniformType.StorageBuffer, Binding = 3 };
+        parallax.AddId(_parallaxBuffer);
+        var uniforms = new Godot.Collections.Array<RDUniform> { u, order, state, parallax };
         _storageSet = _rd.UniformSetCreate(uniforms, _shader, 0);
         Require(_storageSet, "storage set");
     }
@@ -410,7 +477,11 @@ internal sealed partial class OrderedWorldDevice
             q.AddId(_residentQuads);
             using var v = new RDUniform { UniformType = RD.UniformType.StorageBuffer, Binding = 1 };
             v.AddId(_residentVisible);
-            _residentSet = _rd.UniformSetCreate(new Godot.Collections.Array<RDUniform> { q, v }, _residentShader, 0);
+            // The fragment's per-frame parallax parameters (binding 3; 2 is the
+            // ordered stream's state buffer and is not declared here).
+            using var p = new RDUniform { UniformType = RD.UniformType.StorageBuffer, Binding = 3 };
+            p.AddId(_parallaxBuffer);
+            _residentSet = _rd.UniformSetCreate(new Godot.Collections.Array<RDUniform> { q, v, p }, _residentShader, 0);
             Require(_residentSet, "resident set");
         }
         try
@@ -451,6 +522,21 @@ internal sealed partial class OrderedWorldDevice
 
     private Rid TextureSetRT(TextureSet textures) => TextureSetRT(textures, _shader, _textureSets);
 
+    // PORT DEVIATION (GUO): Stage 1 parallax. An art page's parallel normal
+    // page carries the normal in RGB and the derived height in alpha. The two
+    // atlases are packed in lockstep, so the sprite's art UV is its normal UV.
+    // No page: a 1x1 flat normal with zero height, so the shader's size check
+    // can skip the loop without inventing relief.
+    private Rid ColorNormalPageRT(Rid artPage)
+    {
+        if (GUO.Renderer.Arts.Art.TryGetNormalPage(artPage, out Rid normalPage))
+        {
+            try { return ResolveTextureRT(normalPage); }
+            catch { /* page torn down; fall through */ }
+        }
+        return _flatNormal.IsValid ? _flatNormal : _color;
+    }
+
     private readonly Dictionary<TextureSet, Rid> _residentTextureSets = new();
 
     private Rid TextureSetRT(TextureSet textures, Rid shader, Dictionary<TextureSet, Rid> cache)
@@ -479,7 +565,14 @@ internal sealed partial class OrderedWorldDevice
         using var a3 = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 3 }, key.Art3);
         using var h = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 4 }, key.Hue);
         using var l = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 5 }, key.Light);
-        var uniforms = new Godot.Collections.Array<RDUniform> { a0, a1, a2, a3, h, l };
+        // PORT DEVIATION (GUO): the four parallel normal/height pages. Derived
+        // from the art pages, so this stays one set per texture batch, never
+        // one per sprite.
+        using var n0 = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 6 }, ColorNormalPageRT(textures.Art0));
+        using var n1 = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 7 }, ColorNormalPageRT(textures.Art1));
+        using var n2 = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 8 }, ColorNormalPageRT(textures.Art2));
+        using var n3 = SamplerUniform(new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 9 }, ColorNormalPageRT(textures.Art3));
+        var uniforms = new Godot.Collections.Array<RDUniform> { a0, a1, a2, a3, h, l, n0, n1, n2, n3 };
         Rid set = _rd.UniformSetCreate(uniforms, shader, 1);
         Require(set, "texture set");
         cache[key] = set;
@@ -492,6 +585,177 @@ internal sealed partial class OrderedWorldDevice
         u.AddId(_sampler); // Combined sampler binding order: sampler, then texture.
         u.AddId(texture);
         return u;
+    }
+
+    // PORT DEVIATION (GUO): Stage 1 displacement. The displaced colour shaders
+    // are the same program with a grid size defined; compiled on first use so
+    // the off state never pays for them. One draw per texture run remains.
+    private static string DisplacedVertex(string source)
+    {
+        // The define must follow #version, not precede it.
+        int version = source.IndexOf("#version", StringComparison.Ordinal);
+        int line = version >= 0 ? source.IndexOf('\n', version) : source.IndexOf('\n');
+        return source.Insert(line + 1, "#define DISPLACEMENT_STEPS " + DisplacementSteps + "\n");
+    }
+
+    private Rid CompileVertexVariantRT(string vertex, string name)
+    {
+        using var src = new RDShaderSource
+        {
+            Language = RD.ShaderLanguage.Glsl,
+            SourceVertex = vertex,
+            SourceFragment = _fragmentGlsl,
+        };
+        using RDShaderSpirV spirv = _rd.ShaderCompileSpirVFromSource(src, true);
+        if (!string.IsNullOrEmpty(spirv.CompileErrorVertex) || !string.IsNullOrEmpty(spirv.CompileErrorFragment))
+            throw new InvalidOperationException(spirv.CompileErrorVertex + "\n" + spirv.CompileErrorFragment);
+        Rid shader = _rd.ShaderCreateFromSpirV(spirv, name);
+        Require(shader, name);
+        return shader;
+    }
+
+    private Rid DisplacedPipelineRT(Rid shader)
+    {
+        using var raster = new RDPipelineRasterizationState
+        {
+            CullMode = RD.PolygonCullMode.Disabled, Wireframe = false,
+            DiscardPrimitives = false, EnableDepthClamp = false,
+        };
+        using var samples = new RDPipelineMultisampleState
+        {
+            SampleCount = RD.TextureSamples.Samples1, EnableSampleShading = false,
+            EnableAlphaToCoverage = false, EnableAlphaToOne = false,
+        };
+        using var depth = new RDPipelineDepthStencilState
+        {
+            EnableDepthTest = _depthMode, EnableDepthWrite = _depthMode, EnableStencil = false,
+            DepthCompareOperator = RD.CompareOperator.LessOrEqual,
+        };
+        using var blendAttachment = new RDPipelineColorBlendStateAttachment
+        {
+            EnableBlend = true,
+            SrcColorBlendFactor = RD.BlendFactor.One,
+            DstColorBlendFactor = RD.BlendFactor.OneMinusSrcAlpha,
+            ColorBlendOp = RD.BlendOperation.Add,
+            SrcAlphaBlendFactor = RD.BlendFactor.One,
+            DstAlphaBlendFactor = RD.BlendFactor.OneMinusSrcAlpha,
+            AlphaBlendOp = RD.BlendOperation.Add,
+            WriteR = true, WriteG = true, WriteB = true, WriteA = true,
+        };
+        using var blend = new RDPipelineColorBlendState
+        {
+            EnableLogicOp = false,
+            Attachments = new Godot.Collections.Array<RDPipelineColorBlendStateAttachment> { blendAttachment },
+        };
+        var specializations = new Godot.Collections.Array<RDPipelineSpecializationConstant>();
+        Rid pipeline = _rd.RenderPipelineCreate(shader, _rd.FramebufferGetFormat(_framebuffer),
+            RD.InvalidId, RD.RenderPrimitive.Triangles, raster, samples, depth, blend,
+            (RD.PipelineDynamicStateFlags)0, 0, specializations);
+        Require(pipeline, "displaced pipeline");
+        if (!_rd.RenderPipelineIsValid(pipeline))
+            throw new InvalidOperationException("Invalid displaced pipeline.");
+        return pipeline;
+    }
+
+    private Rid DisplacedColorRT(bool resident)
+    {
+        if (resident)
+        {
+            if (!_displacedResidentPipeline.IsValid)
+            {
+                _displacedResidentShader = CompileVertexVariantRT(
+                    DisplacedVertex(_residentVertexGlsl), "guo_dw_resident_displaced");
+                _displacedResidentPipeline = DisplacedPipelineRT(_displacedResidentShader);
+            }
+            return _displacedResidentPipeline;
+        }
+        if (!_displacedPipeline.IsValid)
+        {
+            _displacedShader = CompileVertexVariantRT(DisplacedVertex(_vertexGlsl), "guo_dw_displaced");
+            _displacedPipeline = DisplacedPipelineRT(_displacedShader);
+        }
+        return _displacedPipeline;
+    }
+
+    // PORT DEVIATION (GUO): displacement provenance. Samples the packed height
+    // alpha for the first few non-land statics so the owner can see whether the
+    // offset is non-zero and whether the art-luminance fallback is in use.
+    private static bool TrySampleQuadHeight(Rid art, in Vertex a, in Vertex b, in Vertex c,
+        in Vertex d, out Vector2 uvMin, out Vector2 uvMax, out int maxAlpha, out int pageW,
+        out int pageH)
+    {
+        uvMin = new Vector2(
+            Mathf.Min(Mathf.Min(a.PositionUv.Z, b.PositionUv.Z), Mathf.Min(c.PositionUv.Z, d.PositionUv.Z)),
+            Mathf.Min(Mathf.Min(a.PositionUv.W, b.PositionUv.W), Mathf.Min(c.PositionUv.W, d.PositionUv.W)));
+        uvMax = new Vector2(
+            Mathf.Max(Mathf.Max(a.PositionUv.Z, b.PositionUv.Z), Mathf.Max(c.PositionUv.Z, d.PositionUv.Z)),
+            Mathf.Max(Mathf.Max(a.PositionUv.W, b.PositionUv.W), Mathf.Max(c.PositionUv.W, d.PositionUv.W)));
+        return GUO.Renderer.Arts.Art.TrySampleNormalHeightMax(art, uvMin, uvMax, out maxAlpha,
+            out pageW, out pageH);
+    }
+
+    private void LogDisplacementSamples(DepthWorldResident resident,
+        ReadOnlySpan<OrderedWorldResidency.Occurrence> occurrences,
+        ReadOnlySpan<OrderedWorldResidency.Quad> dynamic, ReadOnlySpan<Segment> segments,
+        int landEnd, float displacement)
+    {
+        int shown = 0;
+        if (resident != null)
+        {
+            foreach (DepthWorldResident.Draw draw in resident.Draws)
+            {
+                if (draw.Land || draw.Count == 0 || draw.VisibleBase >= resident.Merged.Length)
+                {
+                    continue;
+                }
+
+                uint vi = resident.Merged[draw.VisibleBase];
+                if (vi >= resident.Quads.Length)
+                {
+                    continue;
+                }
+
+                ref DepthWorldResident.Quad q = ref resident.Quads[vi];
+                if (!TrySampleQuadHeight(draw.Textures.Art0, q.A, q.B, q.C, q.D, out Vector2 min,
+                        out Vector2 max, out int alpha, out int pw, out int ph))
+                {
+                    continue;
+                }
+
+                GD.Print($"[displacement] sample=resident uv=({min.X:0.000},{min.Y:0.000})-" +
+                    $"({max.X:0.000},{max.Y:0.000}) maxNormalAlpha={alpha}/255 page={pw}x{ph} " +
+                    $"normalOffsetPx={alpha / 255f * displacement * 10f:0.0} " +
+                    $"artFallback={(alpha <= 0 ? "on" : "off")}");
+                if (++shown >= 3) return;
+            }
+        }
+
+        for (int i = 0; i < segments.Length && shown < 3; i++)
+        {
+            if (resident != null && segments[i].FirstVertex < landEnd * 6)
+            {
+                continue;
+            }
+
+            int occurrence = (int)(segments[i].FirstVertex / 6);
+            if (occurrence >= occurrences.Length)
+            {
+                continue;
+            }
+
+            ref readonly OrderedWorldResidency.Quad q = ref occurrences[occurrence].Get(dynamic);
+            if (!TrySampleQuadHeight(segments[i].Textures.Art0, q.A, q.B, q.C, q.D,
+                    out Vector2 min, out Vector2 max, out int alpha, out int pw, out int ph))
+            {
+                continue;
+            }
+
+            GD.Print($"[displacement] sample=ordered uv=({min.X:0.000},{min.Y:0.000})-" +
+                $"({max.X:0.000},{max.Y:0.000}) maxNormalAlpha={alpha}/255 page={pw}x{ph} " +
+                $"normalOffsetPx={alpha / 255f * displacement * 10f:0.0} " +
+                $"artFallback={(alpha <= 0 ? "on" : "off")}");
+            shown++;
+        }
     }
 
     // Each call records exactly one target image for one immutable frame ticket.
@@ -554,6 +818,88 @@ internal sealed partial class OrderedWorldDevice
         TextureRuns += textureRuns;
         TextureBatches += segments.Length;
 
+        // PORT DEVIATION (GUO): colour-pass parameters. x = soft POM depth
+        // (fragment), y = displacement scale (vertex), z = the tiny depth
+        // nudge that makes tall bricks win the depth test inside the quad.
+        float displacement = EffectiveDisplacement();
+        // Displacement is the primary proof; when it is on, do not also shift
+        // the fragment UV (POM stays the cheaper fallback when it is off).
+        float parallax = displacement > 0f ? 0f : EffectiveParallax();
+        Span<float> parallaxParams = stackalloc float[4] { parallax, displacement, 2e-6f, 0f };
+        Upload(_parallaxBuffer, MemoryMarshal.AsBytes(parallaxParams), 0);
+        // PORT DEVIATION (GUO): the lab can change the grid size; the
+        // displaced variants bake STEPS at compile time, so rebuild them.
+        if (displacement > 0f && _displacedSteps != DisplacementSteps)
+        {
+            bool rebuilt = _displacedPipeline.IsValid || _displacedResidentPipeline.IsValid;
+            Free(ref _displacedPipeline);
+            Free(ref _displacedResidentPipeline);
+            Free(ref _displacedShader);
+            Free(ref _displacedResidentShader);
+            _displacedSteps = DisplacementSteps;
+            if (rebuilt)
+            {
+                GD.Print($"[displacement] steps changed to {DisplacementSteps}; " +
+                    "variants recompile.");
+            }
+        }
+
+        bool displacementVariant = false;
+        Rid residentPipeline = _residentPipeline;
+        Rid orderedPipeline = _pipeline;
+        if (displacement > 0f)
+        {
+            try
+            {
+                // The resident variant exists only in the depth target; the
+                // ordered stream is the one every colour frame has.
+                if (_residentVertexGlsl != null)
+                    residentPipeline = DisplacedColorRT(true);
+                orderedPipeline = DisplacedColorRT(false);
+                displacementVariant = true;
+            }
+            catch (Exception error)
+            {
+                // Keep the world drawable on the base pipeline; the log names
+                // the shader that failed so the owner is not guessing. Once per
+                // distinct error, not once per frame.
+                if (error.Message != _lastDisplacementError)
+                {
+                    _lastDisplacementError = error.Message;
+                    GUO.Utility.Logging.Log.Warn(
+                        $"[displacement] variant compile failed; using base: {error.Message}");
+                }
+            }
+        }
+
+        int displacementCells = displacementVariant ? DisplacementSteps * DisplacementSteps : 1;
+        _displacementActive = displacementVariant;
+        string displacementState = displacement <= 0f ? "off"
+            : displacementVariant ? "on" : "fallback";
+        string displacementKey = FormattableString.Invariant(
+            $"{displacementState}|{displacement:0.##}|{DisplacementSteps}");
+        if (displacementKey != _lastDisplacementState)
+        {
+            _lastDisplacementState = displacementKey;
+            // The owner's scene counts: this is the exact submitted vertex
+            // load for the frame the setting changed on.
+            int residentQuads = 0;
+            if (resident != null)
+                foreach (var draw in resident.Draws) residentQuads += (int)draw.Count;
+            int visibleQuads = residentQuads + occurrences.Length;
+            int verts = visibleQuads * 6 * displacementCells;
+            GD.Print($"[displacement] scale={displacement:0.##} " +
+                $"scalePushed={parallaxParams[1]:0.##} steps={DisplacementSteps} " +
+                $"variant={displacementState} " +
+                $"shader={(displacementVariant ? "guo_dw_resident_displaced+guo_dw_displaced" : "base")} " +
+                $"quads={visibleQuads} verts={verts} tris={verts / 3}");
+            if (displacementVariant)
+            {
+                LogDisplacementSamples(resident, occurrences, dynamic, segments, landEnd,
+                    displacement);
+            }
+        }
+
         // No uploads, allocations or texture discovery inside the open draw list.
         _clear[0] = opaqueBackdrop ? Colors.Black : Colors.Transparent;
         var clearFlags = _depthMode ? RD.DrawFlags.ClearColor0 | RD.DrawFlags.ClearDepth : RD.DrawFlags.ClearColor0;
@@ -569,7 +915,7 @@ internal sealed partial class OrderedWorldDevice
             {
             if ((phase == 0 || phase == 2) && resident != null && resident.Draws.Count != 0)
             {
-                _rd.DrawListBindRenderPipeline(list, _residentPipeline);
+                _rd.DrawListBindRenderPipeline(list, residentPipeline);
                 _rd.DrawListBindUniformSet(list, _residentSet, 0);
                 for (int i = 0; i < resident.Draws.Count; i++)
                 {
@@ -582,13 +928,16 @@ internal sealed partial class OrderedWorldDevice
                     push[0].Reserved2 = unchecked((uint)(draw.Land ? 127 : maxGroundZ));
                     _rd.DrawListBindUniformSet(list, residentSets[i], 1);
                     _rd.DrawListSetPushConstant(list, MemoryMarshal.AsBytes(push), 64);
-                    _rd.DrawListDraw(list, false, 1, draw.Count * 6);
+                    // One draw still; the displaced pipeline expands each quad
+                    // into DisplacementSteps^2 grid cells procedurally.
+                    _rd.DrawListDraw(list, false, 1,
+                        draw.Count * 6u * (uint)displacementCells);
                     ResidentDrawCalls++;
                 }
             }
             if ((phase == 1 || phase == 3) && !occurrences.IsEmpty)
             {
-                _rd.DrawListBindRenderPipeline(list, _pipeline);
+                _rd.DrawListBindRenderPipeline(list, orderedPipeline);
                 _rd.DrawListBindUniformSet(list, _storageSet, 0);
                 for (int i = 0; i < segments.Length; i++)
                 {
@@ -604,7 +953,8 @@ internal sealed partial class OrderedWorldDevice
                     _rd.DrawListSetPushConstant(list, MemoryMarshal.AsBytes(push), 64);
                     // Fourth argument is a procedural VERTEX COUNT, not an offset.
                     // Base vertex is our push constant. No index/vertex array is bound.
-                    _rd.DrawListDraw(list, false, 1, segments[i].VertexCount);
+                    _rd.DrawListDraw(list, false, 1,
+                        segments[i].VertexCount * (uint)displacementCells);
                     OrderedWorldCapture.DrawCalls++;
                 }
             }
@@ -677,6 +1027,10 @@ internal sealed partial class OrderedWorldDevice
         _statesValid = false;
         Free(ref _pipeline);
         Free(ref _shader);
+        Free(ref _displacedPipeline);
+        Free(ref _displacedResidentPipeline);
+        Free(ref _displacedShader);
+        Free(ref _displacedResidentShader);
         Free(ref _framebuffer);
         Free(ref _depth);
         if (detachPresenter)
@@ -690,6 +1044,8 @@ internal sealed partial class OrderedWorldDevice
             _color = default;
         }
         Free(ref _sampler);
+        Free(ref _flatNormal);
+        Free(ref _parallaxBuffer);
         _capacityBytes = _orderCapacityBytes = _stateCapacityBytes = 0;
         ActiveStateBytes = StateCapacityBytes = 0;
         Size = default;

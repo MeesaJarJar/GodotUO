@@ -117,7 +117,11 @@ class Paths:
         """The environment a web export runs in: the fork's private .NET SDK
         and wasm workload, and a NuGet cache of its own, so the fork's
         rebuilt Godot.NET.Sdk 4.7.2 never meets the official 4.7.2 in the
-        user-wide cache. Nothing here is set outside the child process."""
+        user-wide cache. The fork's own package folder is also named first
+        among the restore sources: the two 4.7.2 GodotSharp packages carry
+        the same version, and restoring the official one beside the fork's
+        engine compiles the client against a different API and the page
+        aborts at startup. Nothing here is set outside the child process."""
         env = dict(os.environ)
         dotnet = self.private_dotnet()
         if dotnet:
@@ -127,6 +131,9 @@ class Paths:
             env["DOTNET_NOLOGO"] = "1"
             env["PATH"] = str(dotnet) + os.pathsep + env.get("PATH", "")
             env["NUGET_PACKAGES"] = str(self.godot_web_dir / "nuget-packages")
+            feed = self.godot_web_dir / "nuget"
+            if feed.is_dir():
+                env["RestoreSources"] = f"{feed};https://api.nuget.org/v3/index.json"
         return env
 
     def browsers_env(self) -> dict[str, str]:

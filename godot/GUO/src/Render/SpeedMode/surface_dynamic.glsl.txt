@@ -24,6 +24,8 @@ layout(location = 3) flat out uint art_slot;
 layout(location = 4) out vec3 surface_point;
 layout(location = 5) flat out uint surface_data;
 layout(location = 6) flat out vec2 surface_tile;
+// PORT DEVIATION (GUO): the sprite's own atlas rect (xy min, zw max).
+layout(location = 7) flat out vec4 art_rect;
 vec3 surface_position(vec2 pixel, vec2 tile, uint data) {
     float base_z = float(int((data >> 12u) & 255u) - 128);
     uint kind = data & 15u;
@@ -66,6 +68,12 @@ void main() {
     uint corner = vertices[base].normal.w > 0.5
         ? rect_order[output_vertex % 6u] : mesh_order[output_vertex % 6u];
     Vertex v = vertices[base + corner];
+    vec4 t0 = vertices[base + 0u].position_uv;
+    vec4 t1 = vertices[base + 1u].position_uv;
+    vec4 t2 = vertices[base + 2u].position_uv;
+    vec4 t3 = vertices[base + 3u].position_uv;
+    art_rect = vec4(min(min(t0.zw, t1.zw), min(t2.zw, t3.zw)),
+                    max(max(t0.zw, t1.zw), max(t2.zw, t3.zw)));
     vec3 p = vec3(v.position_uv.xy, 1.0);
     vec2 pixel = vec2(dot(states[occurrence].row0, p), dot(states[occurrence].row1.xyz, p));
     // Native RD clip convention. The shared world matrix already includes

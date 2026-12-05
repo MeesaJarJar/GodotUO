@@ -86,6 +86,8 @@ internal sealed class LightPresentationPassRd : IDisposable
             _sampler = _rd.SamplerCreate(sampler); Require(_sampler);
         }
         if (_target.IsValid && _size == size) return;
+        GUO.Renderer.Lights.LightFrameTrace.Note("speed present target",
+            $"create {size.X}x{size.Y} (was {_size.X}x{_size.Y})");
         FreeSet(); Free(ref _pipeline); Free(ref _framebuffer); Free(ref _target);
         using var format = new RDTextureFormat { Width = (uint)size.X, Height = (uint)size.Y, Depth = 1,
             ArrayLayers = 1, Mipmaps = 1, TextureType = RD.TextureType.Type2D, Format = RD.DataFormat.R16G16B16A16Sfloat,

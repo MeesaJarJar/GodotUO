@@ -36,6 +36,18 @@ namespace GUO.Renderer.SuperRes
 
         public static void EnsureStarted()
         {
+            // PORT DEVIATION (GUO): a browser has no native onnxruntime to run
+            // the model, the one-time download throws there, and the bicubic
+            // fallback is far too slow to run per sprite on the wasm main
+            // thread. Web keeps native art; the profile reports the option off.
+            if (OperatingSystem.IsBrowser())
+            {
+                _modelFailed = true;
+                _backend = "unsupported-web";
+
+                return;
+            }
+
             lock (StartSync)
             {
                 if (_started || _shutdown)

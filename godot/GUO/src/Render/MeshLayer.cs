@@ -5,6 +5,7 @@
 // for every deviation below lives there rather than being restated here.
 
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Godot;
@@ -21,7 +22,8 @@ namespace GUO.Renderer
 
     /// <summary>
     /// One quad of a chunk mesh: four corners, each with a position, a texture
-    /// coordinate, the packed hue triple and the normal.
+    /// coordinate, the packed hue triple and the normal. One material id for
+    /// the quad (L4 procedural land) rides in CUSTOM0.w.
     /// </summary>
     /// <remarks>
     /// PORT DEVIATION (GUO): upstream's vertex is
@@ -55,6 +57,22 @@ namespace GUO.Renderer
         public Vector3 Normal1;
         public Vector3 Normal2;
         public Vector3 Normal3;
+
+        // PORT DEVIATION (GUO): L4 procedural land material id, carried in
+        // CUSTOM0.w (the land normal leaves it unused). 255 means native art.
+        // Every non-lab shader ignores it.
+        public float MaterialId;
+
+        // PORT DEVIATION (GUO): L4 transition neighbours in CUSTOM1:
+        // (x+1, x-1, y+1, y-1) material ids; 255 means none/native.
+        public Vector4 NeighborMaterials;
+
+        // PORT DEVIATION (GUO): tile-space pattern domain. TileX/TileY are the
+        // land map coordinates; UvRect is the normalised atlas source rect so
+        // MeshLayer can recover the 0..1 local tile UV from the corner UVs.
+        public float TileX;
+        public float TileY;
+        public Vector4 UvRect;
     }
 
     /// <summary>
@@ -125,6 +143,14 @@ namespace GUO.Renderer
         private ArrayMesh[] _runMeshes = new ArrayMesh[16];
         private int _runMeshStamp = -1;
 
+        // Disposed meshes are cleared immediately (freeing surfaces) but their
+        // RIDs stay alive for a couple of frames. A retained canvas item can
+        // still hold the RID from the frame that unloaded the chunk; clearing
+        // its surfaces makes that replay harmless, and the deferred Dispose
+        // waits for the owner to be cleared or hidden.
+        private static readonly Queue<(ArrayMesh Mesh, ulong RetireAt)> _retiredMeshes = new();
+        private const ulong RetireDelayFrames = 2;
+
         // Scratch for a rebuild, grown to the largest run seen. Six vertices
         // per sprite: the quad's two triangles, written out, because the canvas
         // mesh path takes no index array.
@@ -132,6 +158,7 @@ namespace GUO.Renderer
         private Vector2[] _uvs = Array.Empty<Vector2>();
         private Godot.Color[] _colors = Array.Empty<Godot.Color>();
         private float[] _custom = Array.Empty<float>();
+        private float[] _custom1 = Array.Empty<float>();
 
         /// <summary>
         /// Upstream's <c>get_light</c>, without the <c>Brightlight</c> blend.
@@ -298,6 +325,7 @@ namespace GUO.Renderer
             float sourceY = (sourceRect.Y + uvInset) / (float)texture.GetHeight();
             float sourceW = (sourceRect.Width - uvInset * 2f) / (float)texture.GetWidth();
             float sourceH = (sourceRect.Height - uvInset * 2f) / (float)texture.GetHeight();
+            vertex.UvRect = new Vector4(sourceX, sourceY, sourceW, sourceH);
 
             vertex.Position0.X = posX;
             vertex.Position0.Y = posY;
@@ -442,6 +470,7 @@ namespace GUO.Renderer
                     Array.Resize(ref _uvs, vertexCount);
                     Array.Resize(ref _colors, vertexCount);
                     Array.Resize(ref _custom, vertexCount * 4);
+                    Array.Resize(ref _custom1, vertexCount * 4);
                 }
 
                 int w = 0;
@@ -475,14 +504,17 @@ namespace GUO.Renderer
                 arrays[(int)Mesh.ArrayType.TexUV] = _uvs.AsSpan(0, vertexCount).ToArray();
                 arrays[(int)Mesh.ArrayType.Color] = _colors.AsSpan(0, vertexCount).ToArray();
                 arrays[(int)Mesh.ArrayType.Custom0] = _custom.AsSpan(0, vertexCount * 4).ToArray();
+                arrays[(int)Mesh.ArrayType.Custom1] = _custom1.AsSpan(0, vertexCount * 4).ToArray();
 
                 mesh.AddSurfaceFromArrays(
                     Mesh.PrimitiveType.Triangles,
                     arrays,
                     null,
                     null,
-                    (Mesh.ArrayFormat)((ulong)Mesh.ArrayCustomFormat.RgbaFloat
-                        << (int)Mesh.ArrayFormat.FormatCustom0Shift));
+                    (Mesh.ArrayFormat)(((ulong)Mesh.ArrayCustomFormat.RgbaFloat
+                        << (int)Mesh.ArrayFormat.FormatCustom0Shift)
+                        | ((ulong)Mesh.ArrayCustomFormat.RgbaFloat
+                        << (int)Mesh.ArrayFormat.FormatCustom1Shift)));
             }
         }
 
@@ -504,6 +536,7 @@ namespace GUO.Renderer
                 Array.Resize(ref _uvs, 6);
                 Array.Resize(ref _colors, 6);
                 Array.Resize(ref _custom, 24);
+                Array.Resize(ref _custom1, 24);
             }
 
             WriteTriangles(index, 0);
@@ -516,14 +549,17 @@ namespace GUO.Renderer
             arrays[(int)Mesh.ArrayType.TexUV] = _uvs.AsSpan(0, 6).ToArray();
             arrays[(int)Mesh.ArrayType.Color] = _colors.AsSpan(0, 6).ToArray();
             arrays[(int)Mesh.ArrayType.Custom0] = _custom.AsSpan(0, 24).ToArray();
+            arrays[(int)Mesh.ArrayType.Custom1] = _custom1.AsSpan(0, 24).ToArray();
 
             mesh.AddSurfaceFromArrays(
                 Mesh.PrimitiveType.Triangles,
                 arrays,
                 null,
                 null,
-                (Mesh.ArrayFormat)((ulong)Mesh.ArrayCustomFormat.RgbaFloat
-                    << (int)Mesh.ArrayFormat.FormatCustom0Shift));
+                (Mesh.ArrayFormat)(((ulong)Mesh.ArrayCustomFormat.RgbaFloat
+                    << (int)Mesh.ArrayFormat.FormatCustom0Shift)
+                    | ((ulong)Mesh.ArrayCustomFormat.RgbaFloat
+                    << (int)Mesh.ArrayFormat.FormatCustom1Shift)));
         }
 
         // One mesh per sprite drawn alone, and the quad it was built from.
@@ -574,15 +610,16 @@ namespace GUO.Renderer
             ref MeshQuad q = ref Vertices[index];
 
             // Upstream's winding, from GenerateIndexArray: 0 1 2, 1 3 2.
-            Write(at + 0, q.Position0, q.TextureCoordinate0, q.Hue0, q.Normal0);
-            Write(at + 1, q.Position1, q.TextureCoordinate1, q.Hue1, q.Normal1);
-            Write(at + 2, q.Position2, q.TextureCoordinate2, q.Hue2, q.Normal2);
-            Write(at + 3, q.Position1, q.TextureCoordinate1, q.Hue1, q.Normal1);
-            Write(at + 4, q.Position3, q.TextureCoordinate3, q.Hue3, q.Normal3);
-            Write(at + 5, q.Position2, q.TextureCoordinate2, q.Hue2, q.Normal2);
+            Write(at + 0, in q, q.Position0, q.TextureCoordinate0, q.Hue0, q.Normal0);
+            Write(at + 1, in q, q.Position1, q.TextureCoordinate1, q.Hue1, q.Normal1);
+            Write(at + 2, in q, q.Position2, q.TextureCoordinate2, q.Hue2, q.Normal2);
+            Write(at + 3, in q, q.Position1, q.TextureCoordinate1, q.Hue1, q.Normal1);
+            Write(at + 4, in q, q.Position3, q.TextureCoordinate3, q.Hue3, q.Normal3);
+            Write(at + 5, in q, q.Position2, q.TextureCoordinate2, q.Hue2, q.Normal2);
         }
 
-        private void Write(int at, Vector2 position, Vector2 uv, Vector3 hue, Vector3 normal)
+        private void Write(int at, in MeshQuad q, Vector2 position, Vector2 uv,
+            Vector3 hue, Vector3 normal)
         {
             _points[at] = position;
             _uvs[at] = uv;
@@ -592,7 +629,23 @@ namespace GUO.Renderer
             _custom[at * 4 + 0] = normal.X;
             _custom[at * 4 + 1] = normal.Y;
             _custom[at * 4 + 2] = normal.Z;
-            _custom[at * 4 + 3] = 0f;
+            // PORT DEVIATION (GUO): CUSTOM0.w is the L4 procedural land
+            // material id; 0 (grass) is the default for every older writer.
+            _custom[at * 4 + 3] = q.MaterialId;
+
+            // PORT DEVIATION (GUO): CUSTOM1 packs the four transition
+            // neighbours as two bytes per component (xp|xm<<8, yp|ym<<8) and
+            // keeps .zw for continuous tile space: tileX+localU,
+            // tileY+localV. Local UV is recovered from the atlas subrect so it
+            // stays 0..1 on a 128x128 page; canvas_item cannot read CUSTOM2.
+            float localU = q.UvRect.Z > 1e-6f
+                ? (uv.X - q.UvRect.X) / q.UvRect.Z : 0.5f;
+            float localV = q.UvRect.W > 1e-6f
+                ? (uv.Y - q.UvRect.Y) / q.UvRect.W : 0.5f;
+            _custom1[at * 4 + 0] = q.NeighborMaterials.X + q.NeighborMaterials.Y * 256f;
+            _custom1[at * 4 + 1] = q.NeighborMaterials.Z + q.NeighborMaterials.W * 256f;
+            _custom1[at * 4 + 2] = q.TileX + localU;
+            _custom1[at * 4 + 3] = q.TileY + localV;
         }
 
         public void Reset()
@@ -634,13 +687,43 @@ namespace GUO.Renderer
             return _runMeshes[run];
         }
 
+        /// <summary>
+        /// Releases meshes whose retained-canvas grace period has elapsed.
+        /// Called once per frame by the batcher, after old items are cleared or
+        /// hidden for the new frame.
+        /// </summary>
+        internal static void FlushRetiredMeshes()
+        {
+            ulong now = Engine.GetProcessFrames();
+            while (_retiredMeshes.Count > 0 && _retiredMeshes.Peek().RetireAt <= now)
+            {
+                ArrayMesh mesh = _retiredMeshes.Dequeue().Mesh;
+                mesh?.Dispose();
+            }
+        }
+
+        private static void RetireMesh(ArrayMesh mesh)
+        {
+            if (mesh == null)
+            {
+                return;
+            }
+
+            // Empty the RID now so a stale retained command draws nothing.
+            // Keep the wrapper (and RID) alive until the next BeginFrame has
+            // cleared/hidden every old item.
+            mesh.ClearSurfaces();
+            _retiredMeshes.Enqueue((mesh, Engine.GetProcessFrames() + RetireDelayFrames));
+        }
+
         /// <remarks>
         /// PORT DEVIATION (GUO): upstream frees its vertex buffer here. The
         /// ArrayMesh is refcounted on the engine side, but its C# wrapper holds
         /// that reference until it is disposed or finalised, so a dropped mesh
         /// kept its vertex buffers until a garbage collection got round to it.
-        /// Disposing the wrapper releases them now. Nothing draws a chunk
-        /// between its unload and the next Begin, which rebuilds every item.
+        /// Disposing the wrapper releases them now. The surfaces are cleared
+        /// immediately; the wrapper/RID is retired for two frames because a
+        /// retained canvas item can still replay the old RID after an unload.
         /// </remarks>
         public void Dispose()
         {
@@ -648,13 +731,13 @@ namespace GUO.Renderer
             _runMeshStamp = -1;
             for (int i = 0; i < _runMeshes.Length; i++)
             {
-                _runMeshes[i]?.Dispose();
+                RetireMesh(_runMeshes[i]);
                 _runMeshes[i] = null;
             }
 
             for (int i = 0; i < _spriteMeshes.Length; i++)
             {
-                _spriteMeshes[i]?.Dispose();
+                RetireMesh(_spriteMeshes[i]);
             }
 
             Array.Clear(_spriteMeshes);

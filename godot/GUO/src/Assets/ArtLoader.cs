@@ -55,6 +55,10 @@ namespace GUO.Assets
             return dict.TryGetValue((int)graphic, out path);
         }
 
+        /// <summary>PORT DEVIATION (GUO): static graphics with a baked normal,
+        /// for the staff Normals gump's overlay (no per-draw disk lookup).</summary>
+        internal IEnumerable<int> NormalStaticIds => _normalStatics.Keys;
+
         public ArtLoader(UOFileManager fileManager) : base(fileManager)
         {
         }
@@ -492,11 +496,24 @@ namespace GUO.Assets
             }
         }
 
-        public ArtInfo GetArt(uint idx)
+        public ArtInfo GetArt(uint idx) => GetArt(idx, out _);
+
+        /// <summary>
+        /// As <see cref="GetArt(uint)"/>, plus which source answered: "set"
+        /// (a mounted art set/container), "override" (GUO's own .art file) or
+        /// "art-file" (the install). Callers that report a size (the MoGe
+        /// panel) name it, so a wrong size points at the source that gave it.
+        /// </summary>
+        public ArtInfo GetArt(uint idx, out string source)
         {
             // PORT DEVIATION (GUO): mounted pack art follows the same atlas and picking path.
             if (FileManager.Content != null && FileManager.Content.TryImage(idx < 0x4000 ? "land" : "static", (int)(idx < 0x4000 ? idx : idx - 0x4000), out var packed))
+            {
+                source = "set";
+
                 return new ArtInfo { Pixels = packed.Data, Width = (short)packed.Width, Height = (short)packed.Height };
+            }
+
             var loadLand = idx < MAX_LAND_DATA_INDEX_COUNT;
 
             // Ours first, so a file corrects art the archive already has rather than only filling
@@ -513,6 +530,8 @@ namespace GUO.Assets
 
                     if (mine != null)
                     {
+                        source = "override";
+
                         return new ArtInfo { Pixels = mine, Width = 44, Height = 44 };
                     }
                 }
@@ -525,6 +544,8 @@ namespace GUO.Assets
 
                 if (mine != null)
                 {
+                    source = "override";
+
                     return new ArtInfo { Pixels = mine, Width = mw, Height = mh };
                 }
             }
@@ -534,6 +555,8 @@ namespace GUO.Assets
                 LoadLand(_file, in entry, out var width, out var height)
                 :
                 LoadArt(_file, in entry, out width, out height);
+
+            source = "art-file";
 
             return new ArtInfo()
             {

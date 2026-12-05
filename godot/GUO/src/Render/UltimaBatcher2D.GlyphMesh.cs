@@ -132,8 +132,14 @@ public sealed partial class UltimaBatcher2D
         for (int i = 0; i < mesh.RunCount; i++)
         {
             Texture2D texture = mesh.Runs[i].Texture;
+            if (!IsLiveMesh(mesh.Runs[i].Mesh))
+            {
+                continue;
+            }
             SelectSpriteSampler(texture);
-            EnsureSpriteMaterial(texture);
+            // PORT DEVIATION (GUO): a recorded text mesh binds its own texture,
+            // so it cannot read the --meshbatch-array page array.
+            EnsureSpriteMaterial(texture, arrayOk: false);
             FlushRun();
             Commands++;
             Count(1, RidOf(texture));

@@ -293,7 +293,7 @@ public partial class NativePhysicalWorldProbe : Node
             _profile.LightingSpeedMode = true; _profile.SpeedModeSunShadows = true; _profile.SpeedModeLampShadows = 0;
             _profile.SpeedModeSoften = 0; _profile.SpeedModeWindowLight = false; _profile.SpeedModeWeather = false;
             _profile.SpeedModeFog = false; _profile.SpeedModeMorningHaze = 0; _profile.SpeedModeReflections = false;
-            _profile.WaterStyle = "classic"; _profile.WindStrength = 0; _profile.DrawRoofs = false;
+            _profile.WindStrength = 0; _profile.DrawRoofs = false;
             _profile.ShadowsEnabled = false; _profile.ShadowsStatics = false;
             world.CreatePlayer(1); world.MapIndex = 0; world.Player.Graphic = 0x190;
             world.Player.SetInWorldTile(X, Y, 20); world.ShardClock.Set(12, 0, 0, Time.Ticks);

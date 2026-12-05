@@ -90,8 +90,18 @@ namespace GUO.Renderer
         private readonly int _height;
         private readonly string _diagnosticOwner;
 
+        // PORT DEVIATION (GUO): pages that can never change again give up their
+        // CPU copy after the upload. Art/animations only ever write to the page
+        // currently being packed, so a closed page's Image is dead weight --
+        // and on the web 16 MB per page is the difference between playing and
+        // an OutOfMemoryException. Readback users (gump minimap, land layers)
+        // keep the default.
+        private readonly bool _dropClosedPages;
         private readonly List<Image> _pages = new List<Image>();
         private readonly List<ImageTexture> _textures = new List<ImageTexture>();
+
+        /// <summary>PORT DEVIATION (GUO): staff diagnostics page count (cheap).</summary>
+        internal int PageCount => _pages.Count;
         private readonly List<bool> _dirty = new List<bool>();
 
         // PORT DEVIATION (GUO): not upstream's. How many times each page's
@@ -107,17 +117,56 @@ namespace GUO.Renderer
 
         internal TextureAtlas(int width, int height, bool dynamicPages) : this(width, height, "unclassified", dynamicPages) { }
 
-        internal TextureAtlas(int width, int height, string diagnosticOwner, bool dynamicPages = false)
+        internal TextureAtlas(int width, int height, string diagnosticOwner, bool dynamicPages = false,
+            bool dropClosedPages = false)
         {
             if (width <= 0 || height <= 0)
                 throw new ArgumentOutOfRangeException(nameof(width), "Atlas dimensions must be positive.");
 
-            int cap = dynamicPages && SmallDynamicPages ? DynamicPageSize : MaxPageSize;
+            int cap = PageCap(dynamicPages, diagnosticOwner);
             _width = Math.Min(width, cap);
             _height = Math.Min(height, cap);
             _diagnosticOwner = diagnosticOwner;
+            _dropClosedPages = dropClosedPages;
 
             _live.Add(this);
+        }
+
+        /// <summary>
+        /// PORT DEVIATION (GUO): page cap per atlas. A browser experiment with
+        /// 4096 art pages showed no draw-call gain at a large VRAM cost, so the
+        /// cap stays at MaxPageSize; the switch is kept here to rerun it.
+        /// </summary>
+        private static int PageCap(bool dynamicPages, string owner)
+        {
+            if (dynamicPages && SmallDynamicPages)
+            {
+                return DynamicPageSize;
+            }
+
+            return MaxPageSize;
+        }
+
+        /// <summary>Pages per live atlas, for the frame-watch stats line.</summary>
+        internal static string PagesSummary()
+        {
+            var sb = new System.Text.StringBuilder(48);
+            foreach (TextureAtlas atlas in _live)
+            {
+                if (atlas._textures.Count == 0)
+                {
+                    continue;
+                }
+
+                if (sb.Length > 0)
+                {
+                    sb.Append(' ');
+                }
+
+                sb.Append(atlas._diagnosticOwner).Append('=').Append(atlas._textures.Count);
+            }
+
+            return sb.ToString();
         }
 
         public int TexturesCount => _textures.Count;
@@ -152,11 +201,30 @@ namespace GUO.Renderer
                 if (_dirty[i])
                 {
                     long uploadAt = GUO.Utility.RuntimeTimings.Now();
+                    long watchAt = System.Diagnostics.Stopwatch.GetTimestamp();
                     _textures[i].Update(_pages[i]);
+                    double uploadMs = (System.Diagnostics.Stopwatch.GetTimestamp() - watchAt)
+                        * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                     long uploadTicks = GUO.Utility.RuntimeTimings.Elapsed(uploadAt);
                     ObserveUpload(i, uploadTicks, false);
                     PageUploads++;
                     _dirty[i] = false;
+
+                    // PORT DEVIATION (GUO): a 2048 page upload is megabytes over
+                    // WebGL; leave a trail for the frame watchdog.
+                    if (uploadMs > 25)
+                    {
+                        GUO.Utility.FrameWatch.Note($"atlas upload {_diagnosticOwner} {_width}x{_height} {uploadMs:0}ms");
+                    }
+                }
+
+                // PORT DEVIATION (GUO): a closed page is final; release its CPU
+                // image once the GPU has it. The packing page keeps its image
+                // because AddSprite still blits into it.
+                if (_dropClosedPages && i != _packingPageIndex && _pages[i] != null)
+                {
+                    _pages[i].Dispose();
+                    _pages[i] = null;
                 }
             }
         }
@@ -181,7 +249,8 @@ namespace GUO.Renderer
         /// </remarks>
         public static bool TryReadRegion(Texture2D texture, Rectangle region, Span<uint> dest)
         {
-            if (!TryFindPage(texture, out TextureAtlas atlas, out int index))
+            if (!TryFindPage(texture, out TextureAtlas atlas, out int index)
+                || atlas._pages[index] == null)
             {
                 return false;
             }
@@ -210,7 +279,8 @@ namespace GUO.Renderer
             Texture2D texture, Rectangle region, ReadOnlySpan<uint> src
         )
         {
-            if (!TryFindPage(texture, out TextureAtlas atlas, out int index))
+            if (!TryFindPage(texture, out TextureAtlas atlas, out int index)
+                || atlas._pages[index] == null)
             {
                 return false;
             }
@@ -244,7 +314,7 @@ namespace GUO.Renderer
         /// <remarks>PORT DEVIATION (GUO): for LandPages (Epic B), not upstream's.</remarks>
         internal static bool TryGetPage(Texture2D texture, out Image page, out int version)
         {
-            if (TryFindPage(texture, out TextureAtlas atlas, out int index))
+            if (TryFindPage(texture, out TextureAtlas atlas, out int index) && atlas._pages[index] != null)
             {
                 page = atlas._pages[index];
                 version = atlas._versions[index];
@@ -357,6 +427,7 @@ namespace GUO.Renderer
         {
             GUO.Utility.Logging.Log.Trace($"creating atlas page: {_width}x{_height}");
 
+            long watchAt = System.Diagnostics.Stopwatch.GetTimestamp();
             Image page = Image.CreateEmpty(_width, _height, false, Image.Format.Rgba8);
 
             _pages.Add(page);
@@ -372,6 +443,13 @@ namespace GUO.Renderer
 
             _packer?.Dispose();
             _packer = new Packer(_width, _height);
+
+            double createMs = (System.Diagnostics.Stopwatch.GetTimestamp() - watchAt)
+                * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            if (createMs > 25)
+            {
+                GUO.Utility.FrameWatch.Note($"atlas page {_diagnosticOwner} {_width}x{_height} {createMs:0}ms");
+            }
         }
 
         public void SaveImages(string name)
@@ -380,7 +458,7 @@ namespace GUO.Renderer
 
             for (int i = 0, count = _pages.Count; i < count; ++i)
             {
-                _pages[i].SavePng($"user://atlas/{name}_atlas_{i}.png");
+                _pages[i]?.SavePng($"user://atlas/{name}_atlas_{i}.png");
             }
         }
 
@@ -408,6 +486,10 @@ namespace GUO.Renderer
             // PORT DEVIATION (GUO): the land-array layers (LandPages, B4) hold
             // these pages; forget them with the atlases.
             LandPages.Reset();
+
+            // PORT DEVIATION (GUO): the sprite-array layers (--meshbatch-array)
+            // hold these pages too.
+            TextureArrayAtlas.Reset();
         }
 
         public void Dispose()

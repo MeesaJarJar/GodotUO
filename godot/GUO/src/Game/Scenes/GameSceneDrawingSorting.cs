@@ -58,6 +58,15 @@ namespace GUO.Game.Scenes
         internal static long GatherPass;
         internal static double GatherPosMs,
             GatherWalkMs;
+        // PORT DEVIATION (GUO): -profile split of the Statics row: the head
+        // (data/season/internal checks) up to ProcessAlpha, the alpha decision
+        // itself, and ProcessStaticLikeTail (cull, depth, push). Sum is the
+        // Statics stage, so the row can be attributed to code.
+        internal static double StaticsHeadMs, StaticsAlphaMs, StaticsTailMs;
+        // PORT DEVIATION (GUO): -profile split of the per-static draw path:
+        // isTree/TransparentTest (COT), ShaderHueTranslator, and the batcher
+        // submission for the cached quad.
+        internal static double StaticsCotMs, StaticsHueMs, StaticsAppendMs;
         // PORT DEVIATION (GUO): -profile split of the Gather stage outside the
         // tile walk: per chunk, the lookup and its skip tests, the reuse
         // decision, BeginChunkWalk, EndChunkWalk (WidenZ's own share counted
@@ -808,8 +817,7 @@ namespace GUO.Game.Scenes
 
         /// <summary>
         /// PORT DEVIATION (GUO): --gpu-world (ADR-0007). ApplyMeshHue for an
-        /// instanced static: the same hue, written into its instance, plus
-        /// the water bit of a Wet static (Static.Draw adds it, ADR-0037).
+        /// instanced static: the same hue, written into its instance.
         /// </summary>
         private void ApplyInstanceHue(GameObject obj, ChunkMesh mesh, ref StaticTiles itemData)
             => ApplyInstanceHue(obj, mesh, ref itemData, CaptureGatherInputs());
@@ -817,7 +825,6 @@ namespace GUO.Game.Scenes
         private void ApplyInstanceHue(GameObject obj, ChunkMesh mesh, ref StaticTiles itemData, in GatherInputs gatherInputs)
         {
             MeshHueOf(obj, gatherInputs, out float hueX, out float hueY);
-            hueY += GUO.Renderer.Water.WaterRender.Flag(itemData.IsWet);
             mesh.Instances.SetHue(obj.MeshSpriteIndex, hueX, hueY);
         }
 
@@ -829,9 +836,6 @@ namespace GUO.Game.Scenes
         private void ApplyMeshHue(GameObject obj, MeshLayer layer, in GatherInputs gatherInputs)
         {
             MeshHueOf(obj, gatherInputs, out float hueX, out float hueY);
-
-            // PORT DEVIATION (GUO): keep the water bit on Wet land under a water style (ADR-0037).
-            hueY += GUO.Renderer.Water.WaterRender.Flag(obj is Land wetLand && wetLand.TileData.IsWet);
 
             layer.SetHue(obj.MeshSpriteIndex, hueX, hueY);
         }
@@ -969,7 +973,14 @@ namespace GUO.Game.Scenes
                     // PORT DEVIATION (GUO): -profile split, the refresh's share.
                     // A clock read only while the profile gump measures.
                     long posAt = PerfStages.Enabled ? Stopwatch.GetTimestamp() : 0;
-                    obj.UpdateRealScreenPosition(_offset.X, _offset.Y);
+                    if (UpdateDrawPosition && !_forcePositions && !obj.IsPositionChanged && _screenDeltaValid)
+                    {
+                        obj.ShiftRealScreenPosition(_screenDeltaX, _screenDeltaY);
+                    }
+                    else
+                    {
+                        obj.UpdateRealScreenPosition(_offset.X, _offset.Y);
+                    }
                     if (posAt != 0) GatherPosMs += Stopwatch.GetElapsedTime(posAt).TotalMilliseconds;
                     GatherMoved++;
                 }
@@ -1282,6 +1293,8 @@ namespace GUO.Game.Scenes
                         break;
                     case Static staticc:
                         {
+                            // PORT DEVIATION (GUO): attribute the Statics row.
+                            long stHead = PerfStages.Enabled ? Stopwatch.GetTimestamp() : 0;
                             ref var itemData = ref staticc.ItemData;
 
                             if (itemData.IsInternal)
@@ -1296,13 +1309,20 @@ namespace GUO.Game.Scenes
                                 continue;
                             }
 
-                            if (
-                                !ProcessAlpha(
-                                    obj,
-                                    ref itemData,
-                                    out bool allowSelection
-                                )
-                            )
+                            if (stHead != 0)
+                            {
+                                StaticsHeadMs += Stopwatch.GetElapsedTime(stHead).TotalMilliseconds;
+                                stHead = Stopwatch.GetTimestamp();
+                            }
+
+                            bool stAlphaOk = ProcessAlpha(obj, ref itemData, out bool allowSelection);
+                            if (stHead != 0)
+                            {
+                                StaticsAlphaMs += Stopwatch.GetElapsedTime(stHead).TotalMilliseconds;
+                                stHead = Stopwatch.GetTimestamp();
+                            }
+
+                            if (!stAlphaOk)
                             {
                                 GatherCullAlpha++;
                                 continue;
@@ -1325,6 +1345,11 @@ namespace GUO.Game.Scenes
                             }
 
                             int cf = ProcessStaticLikeTail(obj, ref itemData, allowSelection, screenY, ref maxObjectZ, maxZ, out bool retVal, mesh, gatherInputs);
+                            if (stHead != 0)
+                            {
+                                StaticsTailMs += Stopwatch.GetElapsedTime(stHead).TotalMilliseconds;
+                            }
+
                             if (cf == 1) continue;
                             if (cf == 2) return retVal;
                             break;

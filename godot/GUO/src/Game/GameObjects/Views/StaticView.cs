@@ -13,6 +13,19 @@ namespace GUO.Game.GameObjects
     {
         private int _canBeTransparent;
 
+        // PORT DEVIATION (GUO): a static's art is constant per graphic, but
+        // every frame used to re-resolve the theme, tree/rock flags, the art
+        // entry and its width/height. The -profile Statics row (8.6 ms over
+        // ~600 statics) was that. The resolved quad is kept here and only the
+        // screen position, hue, COT and depth are per frame. HD variants,
+        // animated statics, themed variants and shadow-casting statics keep the
+        // original path.
+        private bool _artCached;
+        private ushort _artGraphic;
+        private Godot.Texture2D _artTexture;
+        private Rectangle _artUv;
+        private int _artWidth, _artHeight;
+
         public override bool TransparentTest(int z)
         {
             bool r = true;
@@ -63,38 +76,102 @@ namespace GUO.Game.GameObjects
                 partial = false;
             }
 
+            long stMark = PerfStages.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+
             bool isTree = StaticFilters.IsTree(graphic, out _);
 
             // Trees and foliage stay visible inside CoT circle
             bool cot = !isTree && !ItemData.IsFoliage && TransparentTest(World.Player.Z + 5);
+            if (stMark != 0)
+            {
+                GUO.Game.Scenes.GameScene.StaticsCotMs += System.Diagnostics.Stopwatch.GetElapsedTime(stMark).TotalMilliseconds;
+                stMark = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
+
             Vector3 hueVec = ShaderHueTranslator.GetHueVector(hue, partial, AlphaHue / 255f, circletrans: cot);
-            // PORT DEVIATION (GUO): a Wet static under a water style (ADR-0037).
-            hueVec.Y += GUO.Renderer.Water.WaterRender.Flag(ItemData.IsWet);
+            if (stMark != 0)
+            {
+                GUO.Game.Scenes.GameScene.StaticsHueMs += System.Diagnostics.Stopwatch.GetElapsedTime(stMark).TotalMilliseconds;
+                stMark = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
 
             if (isTree && ProfileManager.CurrentProfile.TreeToStumps)
             {
                 graphic = Constants.TREE_REPLACE_GRAPHIC;
             }
 
-            DrawStaticAnimated(
-                batcher,
-                graphic,
-                posX,
-                posY,
-                hueVec,
-                ProfileManager.CurrentProfile.ShadowsEnabled
-                    && !GUO.Configuration.GuoEffectPolicy.ClassicShadowsSuppressed(ProfileManager.CurrentProfile) // PORT DEVIATION (GUO): task 1136
-                    && ProfileManager.CurrentProfile.ShadowsStatics
-                    && (isTree || ItemData.IsFoliage || StaticFilters.IsRock(graphic)),
-                depth,
-                GUO.Renderer.Water.WaterRender.UpstreamWobble(ProfileManager.CurrentProfile) && ItemData.IsWet,
-                ThemedVariant
-            );
+            Profile pf = ProfileManager.CurrentProfile;
+            bool shadowWanted = pf.ShadowsEnabled
+                && !GUO.Configuration.GuoEffectPolicy.ClassicShadowsSuppressed(pf)
+                && pf.ShadowsStatics
+                && (isTree || ItemData.IsFoliage || StaticFilters.IsRock(graphic));
+
+            // HD variants are a desktop concern; the browser never resolves
+            // them (they used to cost three lookups per static for nothing).
+            bool hdWanted = pf.EnhancedHD || pf.JarJarSuperRes
+                || (pf.DlssBake && !System.OperatingSystem.IsBrowser());
+
+            if (!shadowWanted && !hdWanted && !ItemData.IsAnimated && ThemedVariant == null)
+            {
+                if (!_artCached || _artGraphic != graphic)
+                {
+                    ref readonly var art = ref Client.Game.UO.Arts.GetArt(graphic);
+                    _artTexture = art.Texture;
+                    _artUv = art.UV;
+                    if (_artTexture != null)
+                    {
+                        _artWidth = (_artUv.Width >> 1) - 22;
+                        _artHeight = _artUv.Height - 44;
+                        ref var entry = ref Client.Game.UO.FileManager.Arts.File.GetValidRefEntry(graphic + 0x4000);
+                        entry.Width = (short)_artWidth;
+                        entry.Height = (short)_artHeight;
+                    }
+                    _artGraphic = graphic;
+                    _artCached = true;
+                }
+
+                if (_artTexture != null)
+                {
+                    batcher.Draw(
+                        _artTexture,
+                        new Godot.Vector2(posX - _artWidth, posY - _artHeight),
+                        _artUv,
+                        hueVec,
+                        0f,
+                        Godot.Vector2.Zero,
+                        Godot.Vector2.One,
+                        SpriteEffects.None,
+                        depth + 0.5f
+                    );
+                }
+            }
+            else
+            {
+                DrawStaticAnimated(
+                    batcher,
+                    graphic,
+                    posX,
+                    posY,
+                    hueVec,
+                    shadowWanted,
+                    depth,
+                    ThemedVariant
+                );
+            }
+
+            // PORT DEVIATION (GUO): staff Normals overlay (no-op unless the
+            // gump is open and this art has a baked normal).
+            DrawNormalOverlay(batcher, graphic, posX, posY, depth);
 
             // PORT DEVIATION (GUO): not when the sort already added it.
             if (ItemData.IsLight && !InChunkMesh && !GUO.Game.Map.ChunkMesh.UpstreamWouldMesh(this, ref ItemData))
             {
                 Client.Game.GetScene<GameScene>().AddLight(this, this, posX + 22, posY + 22);
+            }
+
+            if (stMark != 0)
+            {
+                GUO.Game.Scenes.GameScene.StaticsAppendMs += System.Diagnostics.Stopwatch.GetElapsedTime(stMark).TotalMilliseconds;
             }
 
             return true;

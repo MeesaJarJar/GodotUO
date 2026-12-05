@@ -50,9 +50,126 @@ namespace GUO.Renderer.Normals
         private static int _failed;
         private static int _enqueueLogged;
 
+        // PORT DEVIATION (GUO): the staff Normals gump needs to show what is
+        // queued, what failed and why, and retry it. Keep the failed jobs
+        // themselves (bounded) so a retry can re-run them without re-reading
+        // the art or asking the scene for the pixels again.
+        private static readonly ConcurrentDictionary<string, Job> _failedJobs = new();
+        private static readonly ConcurrentDictionary<string, string> _failedReasons = new();
+
         internal static int PendingCount => _statics.Count + _land.Count;
         internal static int CompletedCount => _completed;
         internal static int FailedCount => _failed;
+
+        /// <summary>Every distinct job ever accepted this session (queued once).</summary>
+        internal static int AcceptedCount
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _seen.Count;
+                }
+            }
+        }
+
+        /// <summary>Graphic ids still waiting in the queue, statics first.</summary>
+        internal static List<(bool IsLand, ushort Graphic)> PendingJobs()
+        {
+            var list = new List<(bool IsLand, ushort Graphic)>(PendingCount);
+            foreach (Job job in _statics.ToArray())
+            {
+                list.Add((false, job.Graphic));
+            }
+            foreach (Job job in _land.ToArray())
+            {
+                list.Add((true, job.Graphic));
+            }
+            return list;
+        }
+
+        /// <summary>Failed graphics with the short reason recorded for each.</summary>
+        internal static List<(bool IsLand, ushort Graphic, string Reason)> FailedJobs()
+        {
+            var list = new List<(bool IsLand, ushort Graphic, string Reason)>(_failedJobs.Count);
+            foreach (var pair in _failedJobs)
+            {
+                Job job = pair.Value;
+                list.Add((job.IsLand, job.Graphic,
+                    _failedReasons.TryGetValue(pair.Key, out string reason) ? reason : "failed"));
+            }
+            return list;
+        }
+
+        /// <summary>
+        /// Re-queues every failed job once. The failed entries are cleared so
+        /// a second failure is a new failure, not a duplicate.
+        /// </summary>
+        internal static int RetryFailed()
+        {
+            int retried = 0;
+            foreach (var pair in _failedJobs)
+            {
+                if (!_failedJobs.TryRemove(pair.Key, out Job job))
+                {
+                    continue;
+                }
+                _failedReasons.TryRemove(pair.Key, out _);
+                lock (_sync)
+                {
+                    _seen.Remove(pair.Key);
+                }
+                (job.IsLand ? _land : _statics).Enqueue(job);
+                retried++;
+            }
+            if (retried > 0)
+            {
+                EnsureStarted();
+            }
+            return retried;
+        }
+
+        /// <summary>
+        /// Deletes the cached normal PNGs for the given static graphics (and
+        /// only those), so the next request bakes them again.
+        /// </summary>
+        internal static int ClearCached(IEnumerable<ushort> statics)
+        {
+            int removed = 0;
+            string dir = Path.Combine(ArtLoader.OverrideDir(), "Normals", "Statics");
+            foreach (ushort graphic in statics)
+            {
+                string path = Path.Combine(dir, graphic + ".png");
+                try
+                {
+                    if (File.Exists(path))
+                    {
+                        File.Delete(path);
+                        removed++;
+                    }
+                }
+                catch
+                {
+                }
+                string key = "S/" + graphic;
+                lock (_sync)
+                {
+                    _seen.Remove(key);
+                }
+                _failedJobs.TryRemove(key, out _);
+                _failedReasons.TryRemove(key, out _);
+            }
+            return removed;
+        }
+
+        private static void NoteFailed(in Job job, string reason)
+        {
+            if (_failedJobs.Count < 64)
+            {
+                _failedJobs[job.Key] = job;
+            }
+            _failedReasons[job.Key] = reason;
+        }
 
         /// <summary>Number of baked normal PNGs already cached on disk.</summary>
         internal static int CachedCount()
@@ -131,6 +248,7 @@ namespace GUO.Renderer.Normals
                 catch (Exception e)
                 {
                     Interlocked.Increment(ref _failed);
+                    NoteFailed(job, e.GetType().Name + ": " + e.Message);
                     try { Log.Warn($"[Normals] {job.Key} failed ({e.GetType().Name}: {e.Message})"); } catch { }
                 }
 
@@ -144,6 +262,8 @@ namespace GUO.Renderer.Normals
             string python = PythonPath();
             if (tool == null || python == null)
             {
+                Interlocked.Increment(ref _failed);
+                NoteFailed(job, tool == null ? "no normal tool" : "no python");
                 return;
             }
 
@@ -154,6 +274,8 @@ namespace GUO.Renderer.Normals
             string outPath = Path.Combine(outDir, job.Graphic + ".png");
             if (File.Exists(outPath))
             {
+                _failedJobs.TryRemove(job.Key, out _);
+                _failedReasons.TryRemove(job.Key, out _);
                 return;
             }
 
@@ -198,15 +320,20 @@ namespace GUO.Renderer.Normals
                 if (!proc.WaitForExit(120000))
                 {
                     try { proc.Kill(true); } catch { }
+                    Interlocked.Increment(ref _failed);
+                    NoteFailed(job, "timeout");
                     return;
                 }
                 if (proc.ExitCode != 0 || !File.Exists(outPath))
                 {
                     Interlocked.Increment(ref _failed);
+                    NoteFailed(job, $"tool exit {proc.ExitCode}");
                     return;
                 }
 
                 Interlocked.Increment(ref _completed);
+                _failedJobs.TryRemove(job.Key, out _);
+                _failedReasons.TryRemove(job.Key, out _);
 
                 // The resolver cached a miss; drop it so the next draw reloads.
                 try { Client.Game?.UO?.Arts?.RefreshNormal(job.IsLand, job.Graphic); } catch { }

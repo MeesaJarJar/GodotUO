@@ -20,6 +20,23 @@ internal sealed class OrderedWorldShaderContract
         if (!condition) throw new InvalidOperationException("Ordered shader contract: " + what);
     }
 
+    // PORT DEVIATION (GUO): an OpCapability only *permits* a feature; it does
+    // not change the binding/stride ABI this contract exists to pin. Rejecting
+    // any capability other than Shader turned one benign addition in the world
+    // shader into a permanent canvas fallback (so the light pass never
+    // initialized and the device was re-created every frame). Shader is still
+    // required and every binding/offset check below still runs; any other
+    // capability is logged once per distinct set instead of failing.
+    private static readonly HashSet<string> _seenCapabilities = new();
+    private static void Capability(uint capability)
+    {
+        if (capability == 1) return; // Shader
+        string key = capability.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (!_seenCapabilities.Add(key)) return;
+        Godot.GD.Print($"[rd-world] ordered shader capability id={capability} " +
+            "(allowed; binding/offset checks still run)");
+    }
+
     private OrderedWorldShaderContract(ReadOnlySpan<byte> bytes)
     {
         Require(bytes.Length >= 20 && bytes.Length % 4 == 0, "SPIR-V header size");
@@ -35,8 +52,9 @@ internal sealed class OrderedWorldShaderContract
             ReadOnlySpan<uint> args = words.AsSpan(cursor + 1, count - 1);
             if (op == 17) // OpCapability: this fixed-binding program needs Shader only.
             {
-                Require(args.Length == 1 && args[0] == 1, "unexpected optional capability");
-                shader = true;
+                Require(args.Length == 1, "malformed capability");
+                Capability(args[0]);
+                if (args[0] == 1) shader = true;
             }
             else if (op is 21 or 22 or 23 or 25 or 27 or 29 or 30 or 32)
             {
@@ -128,7 +146,7 @@ internal sealed class OrderedWorldShaderContract
         v.Selector(3); // Output.
         var f = new OrderedWorldShaderContract(fragment);
         f.Selector(1); // Input.
-        for (uint binding = 0; binding < 6; binding++)
+        for (uint binding = 0; binding < 10; binding++)
         {
             uint sampled = f.Pointee(f.Binding(1, binding), 0); // UniformConstant.
             uint[] image = f.Type(sampled, 27); // Direct combined image, never descriptor array.

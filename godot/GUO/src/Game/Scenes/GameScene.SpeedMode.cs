@@ -8,6 +8,7 @@ using GUO.Game.Managers;
 using GUO.Renderer;
 using GUO.Renderer.Lights;
 using GUO.Renderer.SpeedMode;
+using GUO.Renderer.SpeedMode.Shadows;
 
 namespace GUO.Game.Scenes;
 
@@ -67,14 +68,17 @@ internal partial class GameScene
     }
     internal bool UseSpeedLights=>SpeedModeDebug.Active && _world.InGame
         && !(_world.Player.IsDead && ProfileManager.CurrentProfile.EnableBlackWhiteEffect);
+    // PORT DEVIATION (GUO): reach cache aging readout (-lightstats). A burst of
+    // recomputes is the old whole-cache wipe; it must stay at the live source
+    // count, not every lamp at once.
+    internal int SpeedReachCached => _rtField?.SpeedCacheCount ?? 0;
+    internal int SpeedReachLastComputed => _rtField?.LastComputed ?? 0;
+    internal int SpeedReachLastEvicted => _rtField?.LastEvicted ?? 0;
     // Other slice adapters implement these in their own GameScene partial.
     partial void PrepareSpeedLightInputs(SpeedLightFrame frame);
     partial void PrepareSpeedShadowInputs(SpeedLightFrame frame,UltimaBatcher2D batcher,Transform2D matrix);
     partial void DisposeSpeedShadows();
-    partial void BindSpeedLightTarget(UltimaBatcher2D batcher,Texture2D lightTarget,Vector4 targetPixelBounds,Vector3 ambient);
     partial void ClearSpeedLightTarget(UltimaBatcher2D batcher);
-    private void OnSpeedLightTarget(UltimaBatcher2D batcher,Texture2D lightTarget,Vector4 bounds,Vector3 ambient)
-        =>BindSpeedLightTarget(batcher,lightTarget,bounds,ambient);
     // PORT DEVIATION (GUO): nearby light scan. Uses a fixed tile radius around
     // the player rather than the view's chunk list, so light emission does not
     // depend on zoom, culling or whether the lamp itself was drawn.
@@ -182,11 +186,32 @@ internal partial class GameScene
             player.Offset.X,player.Offset.Y,peek.X,peek.Y,Camera.Zoom);
     }
 
+    // PORT DEVIATION (GUO): stable, total light-source order for the frame.
+    // Identity first (tile, height, radius, curve), then the offer's stable id,
+    // never the order the offers happened to arrive in. Without the id tie-break
+    // two offers at the same tile and radius sort arbitrarily, and a consumer
+    // that fuses across frames (the shadow selection's previous set) can see the
+    // same lamps in a different order.
+    private static readonly Comparison<RealtimeLightField.Source> RtSourceOrder = static (a, b) =>
+    {
+        int c = a.X.CompareTo(b.X); if (c != 0) return c;
+        c = a.Y.CompareTo(b.Y); if (c != 0) return c;
+        c = a.Z.CompareTo(b.Z); if (c != 0) return c;
+        c = a.Radius.CompareTo(b.Radius); if (c != 0) return c;
+        c = a.Curve.CompareTo(b.Curve); if (c != 0) return c;
+        return a.Id.CompareTo(b.Id);
+    };
+
     // PORT DEVIATION (GUO): ADR-0048. Offers are collected by the existing
     // AddLight path; only reach maps are evaluated here, never the full field.
     private void DrawSpeedLights(UltimaBatcher2D batcher,RenderTargets targets,ref Transform2D matrix)
     {
-        if(ReferenceEquals(targets.LightOverride,_speedLightOverride)) targets.LightOverride=null;
+        // PORT DEVIATION (GUO): one deterministic owner of LightOverride per
+        // frame. In speed mode this path owns it and starts from nothing; in
+        // any other mode it only drops the override it set last frame, so the
+        // canvas realtime field (which runs first) keeps its texture.
+        if(UseSpeedLights) targets.LightOverride=null;
+        else if(ReferenceEquals(targets.LightOverride,_speedLightOverride)) targets.LightOverride=null;
         targets.SpeedLightBlend=null;
         GuoEffectPolicy.EnhancedShadowsProduced=false; // task 1136: set again only by a prepared frame
         if(!UseSpeedLights || !batcher.CanQueueSpeedLight) { if(!UseRealtimeLights) _rtSourceCount=0; return; }
@@ -202,37 +227,9 @@ internal partial class GameScene
             // PORT DEVIATION (GUO): a very subtle light that follows the
             // pointer. Re-added as the tile changes; each puff fades out, so
             // the world reacts to the cursor without a visible disc.
-            if (ProfileManager.CurrentProfile.CursorLight)
-            {
-                // PORT DEVIATION (GUO): invert the exact projection the light
-                // shader uses: pixel = matrix * ((x-y)*22 - offset.X,
-                // (x+y)*22 - (z+10)*4 - offset.Y). MouseToWorldPosition already
-                // undoes the camera matrix, so what is left is the draw offset
-                // and the Z term. Deriving the tile from the player's position
-                // instead put the pool a fixed distance from the cursor.
-                var self = _world.Player;
-                if (self == null) { RealtimeLightEffects.ClearCursor(); return; }
-                int tx = self.X, ty = self.Y;
-                if (SelectedObject.Object is GUO.Game.GameObjects.GameObject hovered)
-                {
-                    tx = hovered.X;
-                    ty = hovered.Y;
-                }
-                // Guard against a stale pick: the pool must stay near the player.
-                if (Math.Abs(tx - self.X) > 40 || Math.Abs(ty - self.Y) > 40)
-                {
-                    tx = self.X;
-                    ty = self.Y;
-                }
-
-                RealtimeLightEffects.SetCursor(tx, ty, 0, 3,
-                    new Color(1f, 0.94f, 0.82f), LightCurve.E, 0.9f);
-            }
-            else
-            {
-                RealtimeLightEffects.ClearCursor();
-            }
-
+            // The cursor light is updated once per frame before both light
+            // paths (UpdateRealtimeCursorLight), never here: a second call in
+            // the same frame made the hover hysteresis count calls as frames.
             _rtSources ??=new RealtimeLightField.Source[RtSourceCapacity];
             // PORT DEVIATION (GUO): every light in the loaded chunks emits,
             // whether or not its static survived culling and got drawn. The
@@ -240,7 +237,15 @@ internal partial class GameScene
             CollectChunkLightSources();
             _rtSourceCount+=RealtimeLightEffects.Collect(Time.Ticks,_rtSources,_rtSourceCount,
                 SpellLighting.Enabled(ProfileManager.CurrentProfile));
-            _speedLights ??=new SpeedLightFrame { BindLightTarget=OnSpeedLightTarget,ClearLightTarget=OnSpeedLightClear };
+            // PORT DEVIATION (GUO): a stable source order. The draw-time offers
+            // arrive in depth order, which changes when a mobile walks past, so
+            // the same lamp held a different index each frame; every index-keyed
+            // input downstream (structural lamp, shadow row, window key) could
+            // then change with it. Sort by world identity instead: a still scene
+            // keeps exactly the same order.
+            new Span<RealtimeLightField.Source>(_rtSources,0,_rtSourceCount).Sort(RtSourceOrder);
+            LightFrameTrace.Sources(new ReadOnlySpan<RealtimeLightField.Source>(_rtSources,0,_rtSourceCount));
+            _speedLights ??=new SpeedLightFrame { ClearLightTarget=OnSpeedLightClear };
         // DEBUG-TEST: auto-open the diagnostics overlays for verification.
         if (!_lightStatsAutoOpened && System.Environment.GetEnvironmentVariable("GUO_LIGHTSTATS") == "1")
         {
@@ -263,6 +268,7 @@ internal partial class GameScene
             frame.RenderInputs=null; frame.RenderPatches=null;
             frame.Count=Math.Min(_rtSourceCount,frame.Lights.Length);
             frame.Origin=batcher.SpeedSurfaceOrigin;
+            GUO.Renderer.Lights.LightFrameTrace.Camera(matrix.X.X,_offset.X,_offset.Y);
             frame.Soften=Math.Clamp(ProfileManager.CurrentProfile.SpeedModeSoften,0,10);
             // PORT DEVIATION (GUO): lamp-shadow penumbra (percent of 0.3 tiles).
             frame.ShadowSoftnessTenths=3f*Math.Clamp(ProfileManager.CurrentProfile.SpeedModeShadowSoftness,0,300)*0.01f;
@@ -272,10 +278,31 @@ internal partial class GameScene
             frame.FloorNormalRelief=Math.Clamp(ProfileManager.CurrentProfile.SpeedModeFloorNormalStrength,0,100)*0.01f;
             float level=RealtimeAmbientLevel();
             float floor=Math.Clamp(ProfileManager.CurrentProfile.SpeedModeNightFloor,0,100)*0.01f;
-            var ambient=RealtimeLightField.AmbientFor(Math.Max(floor,level));
-            // PORT DEVIATION (GUO): sun/moon brightness control (percent).
-            float ambientMul=Math.Clamp(ProfileManager.CurrentProfile.SpeedModeAmbientBrightness,0,200)*0.01f;
-            frame.Ambient=new Vector3(ambient.R*ambientMul,ambient.G*ambientMul,ambient.B*ambientMul);
+            var ambient=RealtimeLightField.AmbientFor(level);
+            // PORT DEVIATION (GUO): the Sun / moon brightness control is a
+            // manual override unless the simulated time of day is driving the
+            // sun; it also supplies the warm/cool tint at dawn, dusk and night.
+            float ambientMul=SunCycle.AmbientMultiplier(ProfileManager.CurrentProfile);
+            Vector3 ambientTint=SunCycle.AmbientTint(ProfileManager.CurrentProfile);
+            float ambientR=ambient.R*ambientMul*ambientTint.X;
+            float ambientG=ambient.G*ambientMul*ambientTint.Y;
+            float ambientB=ambient.B*ambientMul*ambientTint.Z;
+            // PORT DEVIATION (GUO): Night Floor is a *minimum* ambient and is
+            // applied after the sun multiplier. max(floor, level) was scaled by
+            // a 0% Sun / moon slider, so at the owner's lamp-only night the
+            // slider did nothing at all.
+            if (floor > 0f)
+            {
+                Color floorAmbient=RealtimeLightField.AmbientFor(floor);
+                ambientR=Math.Max(ambientR,floorAmbient.R);
+                ambientG=Math.Max(ambientG,floorAmbient.G);
+                ambientB=Math.Max(ambientB,floorAmbient.B);
+            }
+
+            frame.Ambient=new Vector3(ambientR,ambientG,ambientB);
+            GUO.Renderer.Lights.LightFrameTrace.AmbientInputs("speed",floor,
+                SunCycle.AmbientPercent(ProfileManager.CurrentProfile),ambientMul,level,
+                new Color(ambientR,ambientG,ambientB));
             frame.RoofShare=RealtimeLightField.RoofDaylight+(1-RealtimeLightField.RoofDaylight)*(1-Math.Clamp(level,0,1));
             // PORT DEVIATION (GUO): light range/brightness controls (percent).
             float rangeMul=Math.Clamp(ProfileManager.CurrentProfile.SpeedModeLightRange,25,2000)*0.01f;
@@ -312,7 +339,10 @@ internal partial class GameScene
                     source.Curve,source.Energy,source.CustomCurve);
                 float x=source.X+source.OffsetX+0.5f,y=source.Y+source.OffsetY+0.5f;
                 var pixel=matrix*new Vector2((x-y)*22-_offset.X,(x+y)*22-(source.Z+10)*4-_offset.Y);
-                float flicker=0.975f+0.025f*MathF.Sin(Time.Ticks*0.006f+source.X*7.13f+source.Y*3.17f);
+                // PORT DEVIATION (GUO): ADR-0048's ±2.5%, ~1 Hz lamp flicker is
+                // disabled for now (owner request, 2026-11-30). The term is kept
+                // here so it can be restored by returning the sine expression.
+                float flicker = 1f;
                 // PORT DEVIATION (GUO): the shaded quad is a screen-space rect and
                 // anything outside it is simply not drawn. A receiver above the
                 // light (a roof, an upper wall) projects higher on screen than the
@@ -326,9 +356,19 @@ internal partial class GameScene
             using (var shadowTiming = new PerfStages.Scope(PerfStages.Stage.SpeedShadow))
                 PrepareSpeedShadowInputs(frame,batcher,matrix);
             SpeedLightFrame.ReachTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-reachStart;
+            // PORT DEVIATION (GUO): a burst here (every lamp recomputed in one
+            // frame) is the reach-cache wipe; 0-2 is the normal stale budget.
+            GUO.Renderer.Lights.LightFrameTrace.Reach(_rtField.LastComputed,_rtField.SpeedCacheCount);
             using (var lightTiming = new PerfStages.Scope(PerfStages.Stage.SpeedLight))
                 _speedLightOverride=batcher.QueueSpeedLight(frame);
             if(_speedLightOverride!=null) { targets.LightOverride=_speedLightOverride; targets.SpeedLightBlend=_darknessBlend; targets.SpeedLightAmbient=frame.Ambient; }
+            // PORT DEVIATION (GUO): a still frame must keep one light target.
+            // A new RID here means the presented light came from a different
+            // pass/target; more than one such change in three frames is the
+            // "lights flicker" signature, logged with the inputs that changed.
+            if(RealtimeLightsDebug.SwapWatch && _speedLightOverride!=null)
+                RealtimeLightsDebug.NoteTexture((long)_speedLightOverride.GetRid().Id,
+                    sources:_rtField.LastComputed>0,geometry:false,origin:gridChanged);
         }
         catch(Exception error) { GD.PrintErr("[lighting-speed] classic lighting this frame: "+error.Message); }
         finally { _rtSourceCount=0; _rtKeys.Clear(); }

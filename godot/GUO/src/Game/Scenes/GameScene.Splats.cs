@@ -128,10 +128,54 @@ namespace GUO.Game.Scenes
                 Scale = scale > 0f ? scale : 22f,
                 Yaw = yaw,
                 LockZ = true,
+                // PORT DEVIATION (GUO): this overload is the client's own
+                // generated placement (MoGe). Tag it so the MoGe toggle and
+                // pink pass find it by kind, not by a key prefix that a
+                // re-place or a saved name can change.
+                RawOnly = true,
             };
             var so = new GameObjects.SplatObject(_world, p) { Victim = victim };
             _splatObjects[key] = so;
             return true;
+        }
+
+        /// <summary>
+        /// PORT DEVIATION (GUO): MoGe debug geometry for one placement — the
+        /// art rect the model was fitted to (tight crop + full entry) and the
+        /// masked splat's 3-sigma extent inside it. Drawn only while
+        /// <see cref="Renderer.SplatPlacement.ShowOutline"/> is on.
+        /// </summary>
+        internal void SetSplatArtRect(string key, int artW, int artH,
+            int fullW, int fullH, int cropX, int cropY,
+            int ex, int ey, int ew, int eh)
+        {
+            if (_splatObjects.TryGetValue(key, out GameObjects.SplatObject so)
+                && so.Placement != null)
+            {
+                Renderer.SplatPlacement p = so.Placement;
+                p.ArtW = artW;
+                p.ArtH = artH;
+                p.ArtFullW = fullW;
+                p.ArtFullH = fullH;
+                p.ArtCropX = cropX;
+                p.ArtCropY = cropY;
+                p.ExtentX = ex;
+                p.ExtentY = ey;
+                p.ExtentW = ew;
+                p.ExtentH = eh;
+            }
+        }
+
+        /// <summary>MoGe debug tint for one placement (bake-time colour; the
+        /// chain data is untouched, so it is safe on a shared chain).</summary>
+        internal void SetSplatPink(string key, bool pink)
+        {
+            if (_splatObjects.TryGetValue(key, out GameObjects.SplatObject so)
+                && so.Placement != null)
+            {
+                so.Placement.Pink = pink;
+                so.InvalidateBake();
+            }
         }
 
         internal bool RemoveSplat(string key)
@@ -147,7 +191,8 @@ namespace GUO.Game.Scenes
                 v.AllowedToDraw = true;
                 try
                 {
-                    _world.Map.GetChunk(v.X, v.Y, false)?.Mesh.IsDirty = true;
+                    var chunk = _world.Map.GetChunk(v.X, v.Y, false);
+                    if (chunk != null) { chunk.Mesh.IsDirty = true; }
                 }
                 catch
                 {

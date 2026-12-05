@@ -40,4 +40,5 @@ void vertex() {
 void fragment() {
 	vec4 texel = cover > 0.5 ? texture(land_pages, vec3(UV, layer)) : texture(TEXTURE, UV);
 	COLOR = uo_shade(texel, SCREEN_UV, SCREEN_PIXEL_SIZE);
+	COLOR.rgb = uo_gump_relief(COLOR.rgb, UV, TEXTURE, SCREEN_UV, SCREEN_PIXEL_SIZE);
 }

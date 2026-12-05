@@ -277,15 +277,6 @@ namespace GUO.Resources {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to Animated water effect.
-        /// </summary>
-        public static string AnimatedWaterEffect {
-            get {
-                return ResourceManager.GetString("AnimatedWaterEffect", resourceCulture);
-            }
-        }
-        
-        /// <summary>
         ///   Looks up a localized string similar to Anisotropic Clamp.
         /// </summary>
         public static string AnisotropicClamp {

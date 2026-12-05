@@ -297,6 +297,15 @@ namespace GUO
         public UltimaOnline UO { get; } = new UltimaOnline();
         public IPluginHost PluginHost { get; private set; }
 
+#if GUO_LABS
+        /// <summary>
+        /// PORT DEVIATION (GUO): the live batcher, for L4 render labs. It is
+        /// the instance this controller draws every frame with; a lab that
+        /// needs a material hook must not create a second one.
+        /// </summary>
+        internal UltimaBatcher2D SpriteBatch => _uoSpriteBatch;
+#endif
+
         /// <summary>The OS window, in the shape upstream's call sites expect.</summary>
         public GameWindow Window { get; }
 

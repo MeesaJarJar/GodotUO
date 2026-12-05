@@ -87,12 +87,14 @@ namespace GUO.Game.Managers
         public MessageManager(World world) => _world = world;
 
 
+        private PromptData _promptData;
+
         public PromptData PromptData
         {
-            get => field;
+            get => _promptData;
             set
             {
-                field = value;
+                _promptData = value;
                 ServerPromptChanged?.Invoke(this, value);
             }
         }

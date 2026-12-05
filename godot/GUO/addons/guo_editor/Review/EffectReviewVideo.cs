@@ -6,10 +6,8 @@ using Environment = System.Environment;
 using Godot;
 using GUO.Configuration;
 using GUO.Labs.Weather;
-using GUO.Labs.WaterRain;
 using GUO.Renderer;
 using GUO.Renderer.Particles;
-using GUO.Renderer.Water;
 
 namespace GUO.Editor.Review;
 
@@ -36,42 +34,11 @@ public partial class EffectReviewVideo : Node2D
             AddChild(new Label { Position = new Vector2(28, 490), Text = "Production effects / synthetic ground / offline review, not live gameplay" });
             var profile = new Profile { AmbientFog = true, AmbientLeaves = true, AmbientDust = true,
                 AmbientParticleDensity = 100, AmbientParticleCap = 512 };
-            var waves = new WaterRipples(); waves.CentreOnForProbe(1000, 1000); waves.StepForProbe(0);
-            var emitter = new GUO.Labs.WaterRain.RainRippleEmitter();
-            using var mask = Image.CreateEmpty(128, 128, false, Image.Format.Rgba8);
-            mask.Fill(new Color(1, 123f / 255, 0, 1));
-            using var maskTexture = ImageTexture.CreateFromImage(mask);
-            // Keep the shader include inside a quoted source line: the C#
-            // preprocessor still scans disabled #if blocks in normal builds.
-            using var shader = new Shader { Code = "shader_type canvas_item;\nrender_mode unshaded;\n"
-                + "#include \"res://src/Render/shaders/uo_water.gdshaderinc\"\n"
-                + "void fragment() {\n"
-                + "vec2 world = vec2((UV.x - 0.5) * 1100.0, (UV.y - 0.5) * 550.0 + 44020.0);\n"
-                + "COLOR = vec4(water_shade(vec3(0.16, 0.28, 0.4), world), 1.0);\n}" };
-            using var material = new ShaderMaterial { Shader = shader };
-            material.SetShaderParameter("water_target_to_world", new Vector4(1, 1, 0, 0));
-            material.SetShaderParameter("water_mask", maskTexture);
-            material.SetShaderParameter("water_mask_origin", new Vector2(936, 936));
-            material.SetShaderParameter("water_ripples_origin", new Vector2(936, 936));
-            var water = new ColorRect { Position = new Vector2(28, 110), Size = new Vector2(904, 350), Material = material, Visible = mode == "water" };
-            AddChild(water);
             for (int frame = 0; frame < 240; frame++)
             {
                 float seconds = frame / 20f;
                 _batcher.BeginFrame(); _batcher.Begin();
-                if (mode == "water")
-                {
-                    int model = Math.Min(5, frame / 48 + 1);
-                    bool raining = frame % 48 >= 12;
-                    emitter.Update(waves, 0.05f, 1, raining, 8, 1000, 1000, (_, _) => true);
-                    waves.StepForProbe(1);
-                    material.SetShaderParameter("water_model", model);
-                    material.SetShaderParameter("water_params", new Vector4(1, 0.045f, 0, 0));
-                    material.SetShaderParameter("water_params2", new Vector4(0, 0.25f, model == 2 ? 6 : model == 3 ? 3 : 0, 1));
-                    material.SetShaderParameter("water_ripples", waves.Texture);
-                    status.Text = new[] { "", "UO COLOURS", "PIXEL", "CEL", "REALISTIC", "CLASSIC+" }[model] + (raining ? " / RAIN IMPACTS" : " / CALM (residual waves may persist)");
-                }
-                else if (mode == "particles")
+                if (mode == "particles")
                 {
                     bool on = frame >= 30 && frame < 210;
                     profile.AmbientFog = profile.AmbientLeaves = profile.AmbientDust = on;

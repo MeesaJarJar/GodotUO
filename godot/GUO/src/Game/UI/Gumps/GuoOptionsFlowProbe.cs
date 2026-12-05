@@ -11,11 +11,9 @@ using System.Reflection;
 using Godot;
 using GUO.Configuration;
 using GUO.Game.Managers;
-using GUO.Host;
 using GUO.Game.UI.Controls;
 using GUO.Renderer.Lights;
 using GUO.Renderer.SpeedMode;
-using GUO.Renderer.Water;
 using Control = GUO.Game.UI.Controls.Control;
 using Label = GUO.Game.UI.Controls.Label;
 
@@ -97,7 +95,7 @@ public partial class GuoOptionsFlowProbe : Node
         $"rain={p.SpeedModeWeather} refl={p.SpeedModeReflections} fog={p.SpeedModeFog} haze={p.SpeedModeMorningHaze} wind={p.WindStrength:0.00} cap={p.AmbientParticleCap} dens={p.AmbientParticleDensity} legacy={p.AmbientFog}/{p.AmbientLeaves}/{p.AmbientDust} [{Feat(p, GuoOptions.WeatherFeatures)}]";
 
     private static string WorldSnap(Profile p) =>
-        $"water={p.WaterStyle}/{p.ShardWaterStyle} overview={p.ExperimentalWorldOverview}/{p.WorldOverviewStyle} touch={p.TouchUi} [{Feat(p, GuoOptions.WorldFeatures)}]";
+        $"overview={p.ExperimentalWorldOverview}/{p.WorldOverviewStyle} touch={p.TouchUi} [{Feat(p, GuoOptions.WorldFeatures)}]";
 
     private static Profile NonDefault()
     {
@@ -110,8 +108,6 @@ public partial class GuoOptionsFlowProbe : Node
         p.SpeedModeMorningHaze = 33; p.WindStrength = 0.5f; p.AmbientParticleCap = 200;
         UoPlusOptions.Set(p, UoPlusFeature.Fog, true, 66);
         UoPlusOptions.Set(p, UoPlusFeature.Leaves, true, 44);
-        var ids = WaterRender.PlayerChoiceLists(p).Ids;
-        if (ids.Length > 1) WaterRender.SetPlayerChoice(p, ids[1]);
         p.ExperimentalWorldOverview = true; p.WorldOverviewStyle = 2; p.TouchUi = true;
         return p;
     }
@@ -185,7 +181,6 @@ public partial class GuoOptionsFlowProbe : Node
             await Step("modern -> panel clicks", () => ModernPanels(world, tmp));
             await Step("modern apply keeps panel fields", () => ModernKeepsPanel(world, tmp));
             await Step("persistence round trip", () => Persistence(world, tmp));
-            await Step("shard water consent", () => ShardWater(world, tmp));
             string shots = OS.GetEnvironment("GUO_OPTIONS_CAPTURE");
             if (!string.IsNullOrWhiteSpace(shots)) await Capture(world, tmp, shots);
         }
@@ -198,7 +193,7 @@ public partial class GuoOptionsFlowProbe : Node
         }
 
         foreach (var n in _notes) GD.Print("[guo-options-flow] note: " + n);
-        if (_failures == 0) GD.Print($"[guo-options-flow] PASS: {_checks} checks (stale-overwrite, reverse order, section scope, construction, summary, classic pages, modern, effect policy, modern->panel, persistence (Profile JSON round-trip; panel save needs a live world and is not exercised headless), shard water)");
+        if (_failures == 0) GD.Print($"[guo-options-flow] PASS: {_checks} checks (stale-overwrite, reverse order, section scope, construction, summary, classic pages, modern, effect policy, modern->panel, persistence (Profile JSON round-trip; panel save needs a live world and is not exercised headless))");
         else GD.PrintErr($"[guo-options-flow] FAIL: {_failures} of {_checks} checks failed");
         return _failures == 0;
     }
@@ -235,20 +230,6 @@ public partial class GuoOptionsFlowProbe : Node
             catch (Exception e) { Check(false, "OptionsGump.Apply threw (cannot test stale overwrite): " + e); return; }
             Check(LightingSnap(p) == before, $"lighting survives Options Apply: before [{before}] after [{LightingSnap(p)}]");
             lighting.Dispose();
-
-            var choices = WaterRender.PlayerChoiceLists(p);
-            if (choices.Ids.Length > 1)
-            {
-                var wp = Panel(world, p, GuoSection.World);
-                F<Combobox>(wp, "_water").SelectedIndex = 1;
-                Check(wp.ApplyChanges(save: false), "world panel applies");
-                string water = p.WaterStyle;
-                Check(WaterRender.PlayerChoiceIndex(p) == 1, "world panel set water index 1, got style " + water);
-                Invoke(options, "Apply");
-                Check(p.WaterStyle == water && WaterRender.PlayerChoiceIndex(p) == 1, $"water survives Options Apply ({water} -> {p.WaterStyle})");
-                wp.Dispose();
-            }
-            else _notes.Add("water: only one player choice available; water stale-overwrite not exercised");
         }
         finally { options.Dispose(); }
     }
@@ -326,15 +307,15 @@ public partial class GuoOptionsFlowProbe : Node
         const string Speed = "Lighting speed mode (GPU per-pixel lights)", Real = "Classic realtime lights (CPU)", Fog = "Fog banks", WFog = "Weather fog";
         var l = Panel(world, p, GuoSection.Lighting);
         Check(Has(l, Real) && Has(l, Speed) && !Has(l, Fog) && !Has(l, WFog), "Lighting: realtime+speed, no fog");
-        Check(F<Combobox>(l, "_water") == null && F<Checkbox>(l, "_overview") == null, "Lighting: no water/overview");
+        Check(F<Checkbox>(l, "_overview") == null, "Lighting: no overview");
         Check(F<HSliderBar>(l, "_speedNightFloor") != null && F<HSliderBar>(l, "_cap") == null, "Lighting: night floor, no ambient cap");
         var w = Panel(world, p, GuoSection.Weather);
         Check(Has(w, Fog) && Has(w, WFog) && !Has(w, Speed) && !Has(w, Real), "Weather: fog, no speed/realtime");
-        Check(F<Combobox>(w, "_water") == null && F<Combobox>(w, "_speedLampShadows") == null, "Weather: no water/lamp shadows");
+        Check(F<Combobox>(w, "_speedLampShadows") == null, "Weather: no lamp shadows");
         var o = Panel(world, p, GuoSection.World);
-        Check(F<Combobox>(o, "_water") != null && F<Checkbox>(o, "_overview") != null && !Has(o, Fog) && !Has(o, Speed) && !Has(o, Real), "World: water+overview only");
+        Check(F<Checkbox>(o, "_overview") != null && !Has(o, Fog) && !Has(o, Speed) && !Has(o, Real), "World: overview only");
         var a = Panel(world, p, GuoSection.All);
-        Check(Has(a, Speed) && Has(a, Real) && Has(a, Fog) && Has(a, WFog) && F<Combobox>(a, "_water") != null && F<Checkbox>(a, "_overview") != null, "All: everything");
+        Check(Has(a, Speed) && Has(a, Real) && Has(a, Fog) && Has(a, WFog) && F<Checkbox>(a, "_overview") != null, "All: everything");
         l.Dispose(); w.Dispose(); o.Dispose(); a.Dispose();
     }
 
@@ -400,7 +381,7 @@ public partial class GuoOptionsFlowProbe : Node
             var guo = options.Children.OfType<ScrollArea>().Where(a => a.Page == 13).ToList();
             Check(guo.Count == 1, "page 13 exists");
             var texts = guo.SelectMany(a => All<NiceButton>(a)).Select(b => b.TextLabel.Text).ToList();
-            foreach (var t in new[] { "Lighting and shadows...", "Weather and ambience...", "World map and water..." })
+            foreach (var t in new[] { "Lighting and shadows...", "Weather and ambience...", "World map..." })
                 Check(texts.Contains(t), "page 13 button: " + t + " (have " + string.Join("|", texts) + ")");
             foreach (var f in new[] { "_gridContainers", "_gridSlotSize", "_enhancedHD" })
                 Check(F<Control>(options, f) != null, "relocated control built: " + f);
@@ -424,7 +405,7 @@ public partial class GuoOptionsFlowProbe : Node
                 var t = s.GetType();
                 rows.Add(((string)t.GetField("Page").GetValue(s), (string)t.GetField("Label").GetValue(s), t.GetField("Kind").GetValue(s).ToString()));
             }
-            foreach (var l in new[] { "Lighting and shadows...", "Weather and ambience...", "World map and water..." })
+            foreach (var l in new[] { "Lighting and shadows...", "Weather and ambience...", "World map..." })
                 Check(rows.Any(r => r.Page == "GUO" && r.Label == l && r.Kind == "Action"), "Modern GUO Action row: " + l);
             Check(!rows.Any(r => r.Label.StartsWith("Realtime lights") || r.Label.StartsWith("UO+ effects")), "no Realtime lights / UO+ effects rows remain");
             Check(!rows.Any(r => r.Label == "Water"), "no Water row on Modern (moved into World panel)");
@@ -480,7 +461,7 @@ public partial class GuoOptionsFlowProbe : Node
             var list = (System.Collections.IList)typeof(GUO.Input.Touch.Modern.ModernOptions).GetField("_settings", Inst).GetValue(view);
             var cases = new[]
             {
-                ("Lighting and shadows...", GuoSection.Lighting), ("Weather and ambience...", GuoSection.Weather), ("World map and water...", GuoSection.World),
+                ("Lighting and shadows...", GuoSection.Lighting), ("Weather and ambience...", GuoSection.Weather), ("World map...", GuoSection.World),
             };
             foreach (var (label, section) in cases)
             {
@@ -589,54 +570,5 @@ public partial class GuoOptionsFlowProbe : Node
         string got = LightingSnap(back) + "|" + WeatherSnap(back) + "|" + WorldSnap(back);
         Check(got == expected, $"lighting/weather/world round-trip: [{expected}] vs [{got}]");
         Check(back.SpeedModeNightFloor == 43 && back.SpeedModeMorningHaze == 27 && back.WorldOverviewStyle == 2 && back.TouchUi == true, "spot values survive JSON");
-    }
-
-    // 12: shard water consent through a scratch ShardSession + Settings.GlobalSettings
-    private void ShardWater(World world, string tmp)
-    {
-        const string Consent = "Use this shard's water settings (consent)";
-        var oldSession = ShardSession.Current;
-        string oldIp = Settings.GlobalSettings.IP; ushort oldPort = Settings.GlobalSettings.Port;
-        try
-        {
-            Settings.GlobalSettings.IP = "scratch.invalid"; Settings.GlobalSettings.Port = 25930;
-            ShardSession.SetCurrentForProbe(new ShardSession.Data
-            {
-                Host = "scratch.invalid", Port = 25930, ContentUrl = "http://scratch.invalid/content", ContentLock = "scratch",
-                Water = new GUO.Store.StoreWaterPolicy { Default = "uo", Allowed = new[] { "classic", "uo" }, Lock = true },
-            });
-            Check(WaterRender.ShardPolicy != null, "scratch shard policy active");
-            var p = new Profile();
-            SetCurrent(p, tmp);
-            string personal = p.WaterStyle;
-            var panel = Panel(world, p, GuoSection.World);
-            var box = Box(panel, Consent);
-            Check(box != null && !box.IsChecked, "consent checkbox present and unchecked before consent");
-            if (box == null) return;
-            box.IsChecked = true;
-            Check(panel.ApplyChanges(save: false), "apply with consent");
-            Check(WaterRender.ShardAccepted(p) && p.ShardWaterConsent == WaterRender.ShardConsentKey, "consent recorded under the shard key");
-            Check(p.ShardWaterStyle == "uo", "accepted shard starts at policy default, got '" + p.ShardWaterStyle + "'");
-            Check(p.WaterStyle == personal, "personal WaterStyle untouched by shard consent");
-            panel.Dispose();
-
-            var again = Panel(world, p, GuoSection.World);
-            var box2 = Box(again, Consent);
-            Check(box2 != null && box2.IsChecked, "reopen shows consent checked");
-            Check(WaterRender.PlayerChoiceLists(p).Ids.Contains("uo"), "locked choice list contains the shard default");
-            if (box2 == null) return;
-            box2.IsChecked = false;
-            Check(!F<Combobox>(again, "_water").IsEnabled, "toggling consent off disables the style combo until reopen");
-            Check(again.ApplyChanges(save: false), "apply revoke");
-            Check(p.ShardWaterConsent == "" && !WaterRender.ShardAccepted(p), "revoke clears consent");
-            Check(p.WaterStyle == personal, "personal WaterStyle still untouched after revoke");
-            again.Dispose();
-        }
-        finally
-        {
-            ShardSession.SetCurrentForProbe(oldSession);
-            Settings.GlobalSettings.IP = oldIp; Settings.GlobalSettings.Port = oldPort;
-        }
-        Check(ShardSession.Current == oldSession, "scratch shard session restored");
     }
 }

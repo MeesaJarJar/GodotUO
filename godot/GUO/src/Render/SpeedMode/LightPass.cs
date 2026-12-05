@@ -17,6 +17,9 @@ internal sealed partial class OrderedWorldDevice
     private struct LightPush
     {
         internal Vector4 Rect,WorldRadius,ColourEnergy,ReachBounds,ScreenMode,OriginCurve,AmbientRoof,Unused;
+        // PORT DEVIATION (GUO): x = the displacement fringe margin in pixels.
+        // A static that displaces past its quad needs its new pixels lit.
+        internal Vector4 Displacement;
     }
     private sealed class ReachGpu
     {
@@ -36,6 +39,19 @@ internal sealed partial class OrderedWorldDevice
     internal bool SpeedLightReady { get; private set; }
     internal static long SpeedLightDrawCalls,SpeedReachUploads;
 
+    // PORT DEVIATION (GUO): static relief strength for the art-normal path.
+    // 1 keeps the baked slope, 3 is the default clearly exaggerated look.
+    // Session only: -normalstrength or --normal-strength set it, and it is
+    // never written to the profile. Ignored while SpeedModeNormalMaps is off.
+    internal const float DefaultNormalStrength = 3f;
+    // 0 is a real off: the shader falls back to the class-based facing. This
+    // makes -normalstrength 0 a true A/B instead of clamping to 1.
+    internal const float MinNormalStrength = 0f;
+    internal const float MaxNormalStrength = 32f;
+    internal static float NormalStrength = DefaultNormalStrength;
+    // PORT DEVIATION (GUO): change-only proof the push carries the value.
+    private static string _lastLightNormalKey;
+
     private void EnsureLightRT()
     {
         if(_speedLight.IsValid) return;
@@ -48,6 +64,8 @@ internal sealed partial class OrderedWorldDevice
         using var view=new RDTextureView();
         _speedLight=_rd.TextureCreate(format,view);
         Require(_speedLight,"speed light target");
+        GUO.Renderer.Lights.LightFrameTrace.Note("speed light target",
+            $"create {Size.X}x{Size.Y}");
         _speedLightFramebuffer=_rd.FramebufferCreate(new Godot.Collections.Array<Rid> { _speedLight });
         Require(_speedLightFramebuffer,"speed light framebuffer");
         _speedLightShader=SpeedProgramRT("light_vertex.glsl.txt","light_fragment.glsl.txt");
@@ -184,6 +202,18 @@ internal sealed partial class OrderedWorldDevice
             EnsureLightRT();
             // PORT DEVIATION (GUO): per-pixel normal facing (option).
             bool normalMaps = Configuration.ProfileManager.CurrentProfile?.SpeedModeNormalMaps == true;
+            float normalStrength = normalMaps
+                ? Math.Clamp(NormalStrength, MinNormalStrength, MaxNormalStrength) : 0f;
+            // Change-only proof that the push block carries the value at the
+            // same offset the fragment reads. 144 = 9 vec4 = the GLSL block.
+            string normalKey = $"nm={normalMaps}|s={normalStrength}";
+            if (normalKey != _lastLightNormalKey)
+            {
+                _lastLightNormalKey = normalKey;
+                GD.Print($"[light] normalMaps={normalMaps} normalStrength={normalStrength} " +
+                    $"origin_curve_w={normalStrength} pushBytes={Marshal.SizeOf<LightPush>()} " +
+                    "shaderBlock=144");
+            }
             // PORT DEVIATION (GUO): screen-space ambient occlusion (option).
             bool ambientOcclusion = Configuration.ProfileManager.CurrentProfile?.SpeedModeAmbientOcclusion == true;
             if(_speedReleaseInputs!=frame.ReleaseInputs) { _speedReleaseInputs?.Invoke(); _speedReleaseInputs=frame.ReleaseInputs; }
@@ -226,11 +256,12 @@ internal sealed partial class OrderedWorldDevice
                         ScreenMode=new Vector4(Size.X,Size.Y,-1,0),
                         OriginCurve=new Vector4(0,0,0,SkyLightTerms.QuantizedSunBudget(frame.SunShadowStrength)),
                         AmbientRoof=new Vector4(frame.Ambient.X,frame.Ambient.Y,frame.Ambient.Z,frame.RoofShare),
-                        Unused=new Vector4(-1,frame.ShadowSoftnessTenths,ambientOcclusion ? 1 : 0,frame.SunMask.IsValid ? 1 : 0) };
+                        Unused=new Vector4(-1,frame.ShadowSoftnessTenths,ambientOcclusion ? 1 : 0,frame.SunMask.IsValid ? 1 : 0),
+                        Displacement=new Vector4(_displacementActive ? 12f*EffectiveDisplacement() : 0f,0,0,0) };
 #if DEBUG
                     push[0].ScreenMode.W=frame.AmbientProbeTerm;
 #endif
-                    _rd.DrawListSetPushConstant(list,MemoryMarshal.AsBytes(push),128);
+                    _rd.DrawListSetPushConstant(list,MemoryMarshal.AsBytes(push),144);
                     _rd.DrawListDraw(list,false,1,6); SpeedLightDrawCalls++;
                     for(int i=0;i<frame.Count;i++)
                     {
@@ -243,13 +274,15 @@ internal sealed partial class OrderedWorldDevice
                             ColourEnergy=new Vector4(source.Color.R,source.Color.G,source.Color.B,source.Energy*light.Flicker),
                             ReachBounds=new Vector4(reach.X,reach.Y,reach.Side/(float)reach.Scale,reach.Side/(float)reach.Scale),
                             ScreenMode=new Vector4(Size.X,Size.Y,i,light.MobileShadow.IsValid ? 1 : 0),
-                            OriginCurve=new Vector4(frame.Origin.X,frame.Origin.Y,(int)source.Curve,normalMaps ? 1f : 0f),
+                            OriginCurve=new Vector4(frame.Origin.X,frame.Origin.Y,(int)source.Curve,
+                                normalStrength),
                             Unused=new Vector4(light.ShadowRow,frame.ShadowSoftnessTenths,frame.LampShadowAtlas.IsValid ? 1 : 0,
                                 Math.Clamp(GUO.Configuration.ProfileManager.CurrentProfile?.LightShafts ?? 0,0,100)*0.01f),
-                            AmbientRoof=new Vector4(frame.Specular,Math.Clamp(frame.Gloss,1f,100f),frame.FloorNormalRelief,ambientOcclusion ? 1 : 0) };
+                            AmbientRoof=new Vector4(frame.Specular,Math.Clamp(frame.Gloss,1f,100f),frame.FloorNormalRelief,ambientOcclusion ? 1 : 0),
+                            Displacement=new Vector4(_displacementActive ? 12f*EffectiveDisplacement() : 0f,0,0,0) };
                         _rd.DrawListBindUniformSet(list,sets[i],1);
                         _rd.DrawListBindUniformSet(list,shadows[i],2);
-                        _rd.DrawListSetPushConstant(list,MemoryMarshal.AsBytes(push),128);
+                        _rd.DrawListSetPushConstant(list,MemoryMarshal.AsBytes(push),144);
                         _rd.DrawListDraw(list,false,1,6); SpeedLightDrawCalls++;
                     }
                 }
@@ -261,7 +294,7 @@ internal sealed partial class OrderedWorldDevice
             // Presentation and publication occur after optional soften, so no
             // consumer observes the unbounded intermediate HDR accumulator.
         }
-        catch { DisposeLightRT(); throw; }
+        catch { DisposeLightRT("render failure"); throw; }
     }
 
     private void ClearReachGpuRT()
@@ -272,7 +305,7 @@ internal sealed partial class OrderedWorldDevice
     internal byte[] ReadSpeedLightRT()=>_rd.TextureGetData(_speedOutput,0);
     internal void DisableLightRT()
     {
-        DisposeLightRT();
+        DisposeLightRT("disable");
         if(SurfaceReady) SpeedModeBindings.PublishSurface(this,SurfaceTexture,SurfaceOrigin,Size);
         else SpeedModeBindings.Clear(this);
     }
@@ -281,9 +314,10 @@ internal sealed partial class OrderedWorldDevice
     // kept across that replacement (it is re-pointed when the light pass renders again; SpeedLightReady stays
     // false and the compose item stays hidden until then) instead of being reset to an empty texture.
     private bool _keepSpeedLightWrapper;
-    private void DisposeLightRT()
+    private void DisposeLightRT(string reason = "retire")
     {
         SpeedLightReady=false;
+        GUO.Renderer.Lights.LightFrameTrace.Note("speed pass", $"disposed ({reason})");
         // PORT DEVIATION (GUO): the Texture2Drd wrapper owns the published RID.
         // After the soften/presentation pass the wrapper points at the
         // presentation target, not at _speedLight. Detach that target before

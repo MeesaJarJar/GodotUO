@@ -59,9 +59,19 @@ namespace GUO.Renderer.Lights
             public readonly LightCurve Curve;
             public readonly float Energy;
             public readonly float[] CustomCurve;
+            /// <summary>
+            /// Stable identity of the object that offered the light (the fade
+            /// key: a mobile serial, or the offer's tile). 0 when unknown. It
+            /// is the final sort tie-break, so the frame's source order is
+            /// total: two offers at the same tile and radius still have a
+            /// deterministic order, and an index-keyed consumer never sees a
+            /// tie flip. It is not a position.
+            /// </summary>
+            public readonly uint Id;
 
             public Source(int x, int y, int z, int radius, Color color, float offsetX = 0f, float offsetY = 0f,
-                LightCurve curve = LightCurve.B, float energy = RealtimeLightField.Energy, float[] customCurve = null)
+                LightCurve curve = LightCurve.B, float energy = RealtimeLightField.Energy, float[] customCurve = null,
+                uint id = 0u)
             {
                 X = x;
                 Y = y;
@@ -73,28 +83,67 @@ namespace GUO.Renderer.Lights
                 Curve = curve;
                 Energy = energy;
                 CustomCurve = customCurve;
+                Id = id;
             }
         }
 
         private readonly struct CacheKey : IEquatable<CacheKey>
         {
-            public readonly int X, Y, Z, Radius;
+            public readonly int X, Y, Z, Radius, Soften;
+            // Sub-tile offsets quantized to 1/8 tile, so a moving source does
+            // not reuse another sample's reach/occlusion map.
+            public readonly int QX, QY;
 
-            public CacheKey(in Source s)
+            public CacheKey(in Source s, int soften)
             {
-                X = s.X; Y = s.Y; Z = s.Z; Radius = s.Radius;
+                X = s.X; Y = s.Y; Z = s.Z; Radius = s.Radius; Soften = soften;
+                QX = QuantizeOffset(s.OffsetX);
+                QY = QuantizeOffset(s.OffsetY);
             }
 
-            public bool Equals(CacheKey o) => X == o.X && Y == o.Y && Z == o.Z && Radius == o.Radius;
+            public bool Equals(CacheKey o) => X == o.X && Y == o.Y && Z == o.Z
+                && Radius == o.Radius && Soften == o.Soften
+                && QX == o.QX && QY == o.QY;
             public override bool Equals(object obj) => obj is CacheKey k && Equals(k);
-            public override int GetHashCode() => HashCode.Combine(X, Y, Z, Radius);
+            public override int GetHashCode() => HashCode.Combine(X, Y, Z, Radius, Soften, QX, QY);
         }
+
+        private static int QuantizeOffset(float offset) => (int)MathF.Round(offset * 8f);
+
+        private static float QuantizedOffset(float offset) => QuantizeOffset(offset) * 0.125f;
 
         private sealed class Reach
         {
             public float[] Map;
             public ulong BlockerHash;
             public int Frame;
+            // Globally unique per recompute, so the GPU path can tell a
+            // re-upload from a different light that happens to reuse a slot.
+            public int Revision;
+        }
+
+        /// <summary>
+        /// One source as <see cref="Prepare"/> resolved it: its metadata and the
+        /// cached reach map. The GPU path packs these; <see cref="Cell"/> and
+        /// <see cref="FineAt"/> lazily sum them for diagnostics.
+        /// </summary>
+        internal readonly struct PreparedSource
+        {
+            public readonly Source Source;
+            public readonly float[] Map;
+            public readonly int Side;
+            public readonly int Revision;
+            public readonly float OriginX, OriginY;
+
+            public PreparedSource(in Source source, float[] map, int side, int revision, float originX, float originY)
+            {
+                Source = source;
+                Map = map;
+                Side = side;
+                Revision = revision;
+                OriginX = originX;
+                OriginY = originY;
+            }
         }
 
         private int _originX, _originY, _width, _height;
@@ -111,6 +160,15 @@ namespace GUO.Renderer.Lights
         private int _fineScale = 4;
         private float[] _scratchVis = Array.Empty<float>();
         private float[] _scratchBlur = Array.Empty<float>();
+        private bool _tileFieldDirty = true;
+        // ADR-0039 GPU field: Prepare keeps the reach maps but leaves the fine
+        // sum to the compute shader. Diagnostics rebuild it on demand from the
+        // prepared maps, never on a frame the GPU path carries.
+        private bool _cpuFieldDirty;
+        private float _roofShare = 1f;
+        private PreparedSource[] _prepared = Array.Empty<PreparedSource>();
+        private int _preparedCount;
+        private int _reachRevision;
         private readonly Dictionary<CacheKey, Reach> _cache = new();
         private int _frame;
         private ulong _blockerHash;
@@ -128,8 +186,26 @@ namespace GUO.Renderer.Lights
         /// <summary>Grids with more cells than this sample 2 per tile side, not 4.</summary>
         public const int FineCellLimit = 192 * 192;
 
-        /// <summary>Reach maps computed by the last <see cref="Compute"/> (the cost log; the rest were cache hits).</summary>
+        /// <summary>Reach maps computed by the last <see cref="Prepare"/> (the cost log; the rest were cache hits).</summary>
         public int LastComputed { get; private set; }
+
+        /// <summary>
+        /// Reach entries aged out by the last trim (the cost log). Eviction
+        /// keeps the stationary lights' cached reach; it never clears them all.
+        /// </summary>
+        public int LastEvicted { get; private set; }
+
+        /// <summary>This frame's roof ambient share (1 outdoors, <see cref="RoofDaylight"/> at night).</summary>
+        internal float RoofShare => _roofShare;
+
+        /// <summary>The grid's roof flags, row-major from the grid origin (the GPU ambient fill).</summary>
+        internal ReadOnlySpan<bool> RoofCells => _roof.AsSpan(0, _width * _height);
+
+        /// <summary>Bumped whenever a roof or upper floor is set or the grid resets.</summary>
+        internal int RoofRevision { get; private set; }
+
+        /// <summary>The sources <see cref="Prepare"/> accepted, with their cached reach maps.</summary>
+        internal ReadOnlySpan<PreparedSource> PreparedSources => _prepared.AsSpan(0, _preparedCount);
 
         /// <summary>Cache entries alive.</summary>
         public int CacheCount => _cache.Count;
@@ -177,6 +253,9 @@ namespace GUO.Renderer.Lights
             _originY = originY;
             _width = width;
             _height = height;
+            _preparedCount = 0;
+            _cpuFieldDirty = true;
+            RoofRevision++;
             Array.Fill(_blockTop, NoBlock);
             Array.Fill(_hTop, NoBlock);
             Array.Fill(_vTop, NoBlock);
@@ -237,6 +316,7 @@ namespace GUO.Renderer.Lights
             if (!Contains(x, y)) return;
             _roof[Index(x, y)] = true;
             if (roofFlag) _roofFlag[Index(x, y)] = true;
+            RoofRevision++;
             SetCover(x, y, z);
         }
 
@@ -309,21 +389,160 @@ namespace GUO.Renderer.Lights
         /// Sum ambient and every source into the field. <paramref name="isometricLevel"/>
         /// is the classic grey; <paramref name="nightness"/> out is 0 by day, 1 at the darkest.
         /// </summary>
-        public void Compute(float isometricLevel, ReadOnlySpan<Source> sources)
+        public void Compute(float isometricLevel, ReadOnlySpan<Source> sources, float ambientBrightness = 1f,
+            int softenPasses = 1, float nightFloor = 0f)
+        {
+            Prepare(isometricLevel, sources, ambientBrightness, softenPasses, nightFloor);
+            SumCpu();
+        }
+
+        /// <summary>
+        /// ADR-0039 GPU field: the CPU half of a frame. Ambient and the source
+        /// metadata are resolved, and every source's reach is computed on a
+        /// cache miss, but the fine samples are not summed or encoded. The GPU
+        /// compute pass does that from <see cref="PreparedSources"/>; a
+        /// diagnostic read (<see cref="Cell"/>, <see cref="FineAt"/>,
+        /// <see cref="FillTexture"/>) builds the CPU sum lazily.
+        /// </summary>
+        internal void Prepare(float isometricLevel, ReadOnlySpan<Source> sources, float ambientBrightness = 1f,
+            int softenPasses = 1, float nightFloor = 0f)
         {
             _frame++;
             Ambient = AmbientFor(isometricLevel);
-            float day = Math.Clamp(isometricLevel, 0f, 1f);
-            float roofShare = RoofDaylight + (1f - RoofDaylight) * (1f - day);
-            RoofAmbient = new Color(Ambient.R * roofShare, Ambient.G * roofShare, Ambient.B * roofShare);
-            int cells = _width * _height;
 
+            // PORT DEVIATION (GUO): the GUO lighting panel's ambient brightness
+            // (a speed-mode field) also drives this canvas path on the web.
+            if (ambientBrightness != 1f && float.IsFinite(ambientBrightness) && ambientBrightness >= 0f)
+            {
+                Ambient = new Color(
+                    Math.Min(1f, Ambient.R * ambientBrightness),
+                    Math.Min(1f, Ambient.G * ambientBrightness),
+                    Math.Min(1f, Ambient.B * ambientBrightness)
+                );
+            }
+
+            // PORT DEVIATION (GUO): the night floor is a *minimum* ambient, so it
+            // is applied after the brightness scale. Folding it into the level
+            // first (max(floor, level) * brightness) meant 0% ambient brightness,
+            // the lamp-only night, silently zeroed the slider.
+            if (nightFloor > 0f && float.IsFinite(nightFloor))
+            {
+                Color floorAmbient = AmbientFor(Math.Clamp(nightFloor, 0f, 1f));
+                Ambient = new Color(
+                    Math.Max(Ambient.R, floorAmbient.R),
+                    Math.Max(Ambient.G, floorAmbient.G),
+                    Math.Max(Ambient.B, floorAmbient.B));
+            }
+
+            float day = Math.Clamp(isometricLevel, 0f, 1f);
+            _roofShare = RoofDaylight + (1f - RoofDaylight) * (1f - day);
+            RoofAmbient = new Color(Ambient.R * _roofShare, Ambient.G * _roofShare, Ambient.B * _roofShare);
+
+            _blockerHash = HashBlockers();
+            LastComputed = 0;
+            LastEvicted = 0;
+
+            // PORT DEVIATION (GUO): age the cache instead of throwing it away.
+            // A source that moves sub-tile (the cursor light, a carried lamp)
+            // leaves one cache key per 1/8 tile; the old 512-entry "clear"
+            // made every lamp recompute its reach in the same frame (~33 ms).
+            TrimClassicCache();
+            if (_prepared.Length < sources.Length) _prepared = new PreparedSource[Math.Max(8, sources.Length)];
+            _preparedCount = 0;
+
+            for (int n = 0; n < sources.Length; n++)
+            {
+                ref readonly Source s = ref sources[n];
+                if (!Contains(s.X, s.Y)) continue;
+
+                var key = new CacheKey(in s, softenPasses);
+                if (!_cache.TryGetValue(key, out Reach reach) || reach.BlockerHash != _blockerHash)
+                {
+                    reach ??= new Reach();
+                    reach.Map = ComputeReach(in s, reach.Map, softenPasses);
+                    reach.BlockerHash = _blockerHash;
+                    reach.Revision = ++_reachRevision;
+                    _cache[key] = reach;
+                    LastComputed++;
+                }
+
+                reach.Frame = _frame;
+                (float originX, float originY) = LightOrigin(s.X, s.Y);
+                int side = (s.Radius * 2 + 3) * _fineScale;
+                _prepared[_preparedCount++] = new PreparedSource(in s, reach.Map, side, reach.Revision, originX, originY);
+            }
+
+            // The CPU field is now stale: the GPU path never reads it, and a
+            // diagnostic read rebuilds it from the prepared maps on demand.
+            _cpuFieldDirty = true;
+            _tileFieldDirty = true;
+
+            // Forget lights that have gone out (not seen this frame).
+            if (_cache.Count > 0 && (_frame & 63) == 0)
+            {
+                var dead = new List<CacheKey>();
+                foreach (var kv in _cache) if (kv.Value.Frame != _frame) dead.Add(kv.Key);
+                foreach (var k in dead) _cache.Remove(k);
+            }
+        }
+
+        /// <summary>Rebuild the CPU fine sum after <see cref="Prepare"/>, if needed.</summary>
+        internal void EnsureCpuField()
+        {
+            if (_cpuFieldDirty) SumCpu();
+        }
+
+        /// <summary>
+        /// Drop the least recently seen reach maps until the cache is back
+        /// under <see cref="CacheLimit"/>. Sources present this frame were
+        /// touched last, so a moving source's trail of 1/8-tile keys goes
+        /// first and the lamps keep their maps. Never a whole-cache clear:
+        /// recomputing every light in one frame is the 30 ms hitch.
+        /// </summary>
+        private void TrimClassicCache()
+        {
+            // Evict to a low-water mark, so the scan runs once per handful of
+            // abandoned keys instead of every frame.
+            int target = CacheLimit - CacheLimit / 8;
+            while (_cache.Count > target)
+            {
+                CacheKey oldestKey = default;
+                int oldestFrame = int.MaxValue;
+                foreach (var kv in _cache)
+                {
+                    if (kv.Value.Frame >= oldestFrame) continue;
+                    oldestFrame = kv.Value.Frame;
+                    oldestKey = kv.Key;
+                }
+
+                if (!_cache.Remove(oldestKey)) break;
+                LastEvicted++;
+            }
+        }
+
+        /// <summary>The CPU half of <see cref="Compute"/>: ambient fill, the per-source sum and the tile field.</summary>
+        private void SumCpu()
+        {
+            FillAmbientFine();
+            for (int i = 0; i < _preparedCount; i++)
+            {
+                ref readonly PreparedSource p = ref _prepared[i];
+                Accumulate(in p.Source, p.Map);
+            }
+
+            _tileFieldDirty = true;
+            _cpuFieldDirty = false;
+        }
+
+        /// <summary>Every fine sample starts at the ambient, dimmed under a roof.</summary>
+        private void FillAmbientFine()
+        {
             int f = _fineScale, fw = _width * f;
             for (int ty = 0; ty < _height; ty++)
             {
                 for (int tx = 0; tx < _width; tx++)
                 {
-                    float s = _roof[ty * _width + tx] ? roofShare : 1f;
+                    float s = _roof[ty * _width + tx] ? _roofShare : 1f;
                     float r = Ambient.R * s, g = Ambient.G * s, b = Ambient.B * s;
                     for (int sy = 0; sy < f; sy++)
                     {
@@ -337,32 +556,42 @@ namespace GUO.Renderer.Lights
                     }
                 }
             }
+        }
 
-            _blockerHash = HashBlockers();
-            LastComputed = 0;
-
-            if (_cache.Count > CacheLimit) _cache.Clear();
-
-            for (int n = 0; n < sources.Length; n++)
+        /// <summary>
+        /// The field at a cell (clamped to the grid). Light is summed without
+        /// a ceiling; a cell brighter than white is scaled by its brightest
+        /// channel, so a torch's orange stays orange near the flame instead
+        /// of clipping channel by channel to yellow.
+        /// </summary>
+        public Color Cell(int x, int y)
+        {
+            EnsureCpuField();
+            if (_tileFieldDirty) BuildTileField();
+            int cx = Math.Clamp(x - _originX, 0, _width - 1);
+            int cy = Math.Clamp(y - _originY, 0, _height - 1);
+            int i = (cy * _width + cx) * 3;
+            float r = _field[i], g = _field[i + 1], b = _field[i + 2];
+            float m = Math.Max(r, Math.Max(g, b));
+            if (m > 1f)
             {
-                ref readonly Source s = ref sources[n];
-                if (!Contains(s.X, s.Y)) continue;
-
-                var key = new CacheKey(in s);
-                if (!_cache.TryGetValue(key, out Reach reach) || reach.BlockerHash != _blockerHash)
-                {
-                    reach ??= new Reach();
-                    reach.Map = ComputeReach(in s, reach.Map);
-                    reach.BlockerHash = _blockerHash;
-                    _cache[key] = reach;
-                    LastComputed++;
-                }
-
-                reach.Frame = _frame;
-                Accumulate(in s, reach.Map);
+                r /= m; g /= m; b /= m;
             }
 
-            // The tile field is the mean of its samples (the dump, Cell, Corner).
+            return new Color(r, g, b);
+        }
+
+        /// <summary>
+        /// The field for a static at height <paramref name="z"/> on a cell: the
+        /// cell's light, or the roof ambient when it stands above every light
+        /// that reaches the cell (a roof over a lamp, a floor above).
+        /// </summary>
+        public Color CellAt(int x, int y, int z) => IsAboveLight(x, y, z) ? RoofAmbient : Cell(x, y);
+
+        /// <summary>Average each tile's fine samples: built on demand by <see cref="Cell"/>.</summary>
+        private void BuildTileField()
+        {
+            int f = _fineScale, fw = _width * f;
             float inv = 1f / (f * f);
             for (int ty = 0; ty < _height; ty++)
             {
@@ -385,47 +614,13 @@ namespace GUO.Renderer.Lights
                     _field[o + 2] = b * inv;
                 }
             }
-
-            // Forget lights that have gone out (not seen this frame).
-            if (_cache.Count > 0 && (_frame & 63) == 0)
-            {
-                var dead = new List<CacheKey>();
-                foreach (var kv in _cache) if (kv.Value.Frame != _frame) dead.Add(kv.Key);
-                foreach (var k in dead) _cache.Remove(k);
-            }
+            _tileFieldDirty = false;
         }
-
-        /// <summary>
-        /// The field at a cell (clamped to the grid). Light is summed without
-        /// a ceiling; a cell brighter than white is scaled by its brightest
-        /// channel, so a torch's orange stays orange near the flame instead
-        /// of clipping channel by channel to yellow.
-        /// </summary>
-        public Color Cell(int x, int y)
-        {
-            int cx = Math.Clamp(x - _originX, 0, _width - 1);
-            int cy = Math.Clamp(y - _originY, 0, _height - 1);
-            int i = (cy * _width + cx) * 3;
-            float r = _field[i], g = _field[i + 1], b = _field[i + 2];
-            float m = Math.Max(r, Math.Max(g, b));
-            if (m > 1f)
-            {
-                r /= m; g /= m; b /= m;
-            }
-
-            return new Color(r, g, b);
-        }
-
-        /// <summary>
-        /// The field for a static at height <paramref name="z"/> on a cell: the
-        /// cell's light, or the roof ambient when it stands above every light
-        /// that reaches the cell (a roof over a lamp, a floor above).
-        /// </summary>
-        public Color CellAt(int x, int y, int z) => IsAboveLight(x, y, z) ? RoofAmbient : Cell(x, y);
 
         /// <summary>Whether a static at <paramref name="z"/> stands above every light reaching its cell.</summary>
         public bool IsAboveLight(int x, int y, int z)
         {
+            EnsureCpuField();
             if (!Contains(x, y)) return false;
             short top = _lightTop[Index(x, y)];
             return top != NoBlock && z > top + AboveLightZ;
@@ -456,7 +651,7 @@ namespace GUO.Renderer.Lights
         public static float Falloff(float distance, float radius, LightCurve curve, float[] custom = null)
             => curve == LightCurve.B ? Falloff(distance, radius) : RealtimeLightProfiles.Evaluate(curve, distance / radius, custom);
 
-        private float[] ComputeReach(in Source s, float[] map)
+        private float[] ComputeReach(in Source s, float[] map, int softenPasses)
         {
             // Samples cover the source's tile and r + 1 tiles around it: one
             // extra tile keeps the support complete while the source
@@ -472,13 +667,19 @@ namespace GUO.Renderer.Lights
                 _scratchBlur = new float[n];
             }
 
-            // Hard visibility per sample: a ray from the source's tile centre
-            // to the sample, stopped by a wall line it crosses or a whole-tile
-            // blocker strictly between (the source's and the sample's own tile
-            // never block as whole tiles: a lamp on a pillar, a pillar's lit
-            // face). A wall line blocks from either side, so a wall's two faces
-            // take the light of their own side only.
+            // Hard visibility per sample: a ray from the source's continuous
+            // origin to the sample, stopped by a wall line it crosses or a
+            // whole-tile blocker strictly between (the source's and the
+            // sample's own tile never block as whole tiles: a lamp on a pillar,
+            // a pillar's lit face). A wall line blocks from either side, so a
+            // wall's two faces take the light of their own side only. The
+            // origin keeps the quantized sub-tile offset used by the cache key,
+            // and the tile containing it is the source tile, so the wall/blocker
+            // checks stay correct while the light crosses a tile boundary.
             (float lx, float ly) = LightOrigin(s.X, s.Y);
+            lx += QuantizedOffset(s.OffsetX);
+            ly += QuantizedOffset(s.OffsetY);
+            int srcX = (int)MathF.Floor(lx), srcY = (int)MathF.Floor(ly);
             int x0 = (s.X - r) * f, y0 = (s.Y - r) * f;
             for (int j = 0; j < side; j++)
             {
@@ -486,33 +687,48 @@ namespace GUO.Renderer.Lights
                 {
                     float px = (x0 + i + 0.5f) / f, py = (y0 + j + 0.5f) / f;
                     int tx = (int)MathF.Floor(px), ty = (int)MathF.Floor(py);
-                    _scratchVis[j * side + i] = Contains(tx, ty) ? Visible(s.X, s.Y, lx, ly, s.Z, px, py) : 0f;
+                    _scratchVis[j * side + i] = Contains(tx, ty)
+                        ? Visible(srcX, srcY, lx, ly, s.Z, px, py)
+                        : 0f;
                 }
             }
 
             // 3x3 box blur of the samples, kept inside the lit region: a soft edge.
-            for (int y = 0; y < side; y++)
+            // PORT DEVIATION (GUO): the GUO panel's soften slider repeats the
+            // blur (1..3 passes); one pass was fixed before, because this path
+            // was not exposed to the controls.
+            int passes = Math.Clamp(softenPasses, 1, 3);
+            float[] src = _scratchVis, dst = _scratchBlur;
+
+            for (int pass = 0; pass < passes; pass++)
             {
-                for (int x = 0; x < side; x++)
+                for (int y = 0; y < side; y++)
                 {
-                    float sum = 0f;
-                    int count = 0;
-                    for (int oy = -1; oy <= 1; oy++)
+                    for (int x = 0; x < side; x++)
                     {
-                        int yy = y + oy;
-                        if (yy < 0 || yy >= side) continue;
-                        for (int ox = -1; ox <= 1; ox++)
+                        float sum = 0f;
+                        int count = 0;
+                        for (int oy = -1; oy <= 1; oy++)
                         {
-                            int xx = x + ox;
-                            if (xx < 0 || xx >= side) continue;
-                            sum += _scratchVis[yy * side + xx];
-                            count++;
+                            int yy = y + oy;
+                            if (yy < 0 || yy >= side) continue;
+                            for (int ox = -1; ox <= 1; ox++)
+                            {
+                                int xx = x + ox;
+                                if (xx < 0 || xx >= side) continue;
+                                sum += src[yy * side + xx];
+                                count++;
+                            }
                         }
+                        // Never brighter than its own hard value: the soft edge falls on
+                        // the lit side, and no light bleeds through a wall to its far face.
+                        dst[y * side + x] = count > 0
+                            ? (pass == 0 ? Math.Min(src[y * side + x], sum / count) : sum / count)
+                            : 0f;
                     }
-                    // Never brighter than its own hard value: the soft edge falls on
-                    // the lit side, and no light bleeds through a wall to its far face.
-                    _scratchBlur[y * side + x] = count > 0 ? Math.Min(_scratchVis[y * side + x], sum / count) : 0f;
                 }
+
+                (src, dst) = (dst, src);
             }
 
             for (int j = 0; j < side; j++)
@@ -522,7 +738,8 @@ namespace GUO.Renderer.Lights
                     int k = j * side + i;
                     // Cache visibility, not distance: falloff follows the
                     // sub-tile source position each frame in Accumulate.
-                    float v = _scratchBlur[k];
+                    // The blur result lives in `src` after the pass swap.
+                    float v = src[k];
                     // Ground far below or above the light takes less.
                     int tx = s.X - r + i / f, ty = s.Y - r + j / f;
                     if (Contains(tx, ty))
@@ -676,6 +893,7 @@ namespace GUO.Renderer.Lights
         /// </summary>
         public Color FineAt(float wx, float wy)
         {
+            EnsureCpuField();
             int f = _fineScale, fw = _width * f, fh = _height * f;
             float gx = (wx - _originX) * f - 0.5f, gy = (wy - _originY) * f - 0.5f;
             int x0 = (int)MathF.Floor(gx), y0 = (int)MathF.Floor(gy);
@@ -710,6 +928,7 @@ namespace GUO.Renderer.Lights
         /// </summary>
         public void FillTexture(byte[] rgba)
         {
+            EnsureCpuField();
             int n = _width * _fineScale * _height * _fineScale;
             for (int i = 0; i < n; i++)
             {
@@ -772,6 +991,7 @@ namespace GUO.Renderer.Lights
         /// </summary>
         public string DumpAscii(ReadOnlySpan<Source> sources, Func<int, int, bool> visible = null, int markX = int.MinValue, int markY = int.MinValue)
         {
+            EnsureCpuField();
             var sb = new System.Text.StringBuilder((_width + 1) * (_height + 8));
             sb.Append("# grid origin=").Append(_originX).Append(',').Append(_originY)
               .Append(" size=").Append(_width).Append('x').Append(_height)

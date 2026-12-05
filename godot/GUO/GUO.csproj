@@ -9,6 +9,21 @@
          src/Platform/Web/Program.cs, which no other build compiles.
          ADR-0008. -->
     <TargetFramework Condition="'$(GodotTargetPlatform)' == 'web'">net9.0</TargetFramework>
+    <!-- A top-level Program.cs is only legal in an executable, and only the
+         web target compiles one (src/Platform/Web/Program.cs). Godot.NET.Sdk
+         does not set OutputType, so the desktop stays a library and the web
+         target becomes the browser-wasm program its template expects. -->
+    <OutputType Condition="'$(GodotTargetPlatform)' == 'web'">Exe</OutputType>
+    <!--
+      The web export publishes self-contained for browser-wasm. Trimming is
+      what keeps that build inside the wasm heap budget the browser gives it;
+      untrimmed, the client exhausts memory while building the UI theme from
+      the gump atlases. The private browser-wasm SDK does not trim by default,
+      so ask for it explicitly, and root the two core assemblies the fork's
+      README names for this target. ADR-0008.
+    -->
+    <PublishTrimmed Condition="'$(GodotTargetPlatform)' == 'web'">true</PublishTrimmed>
+
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <RootNamespace>GUO</RootNamespace>
     <AssemblyName>GUO</AssemblyName>

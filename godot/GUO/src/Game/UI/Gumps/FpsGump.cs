@@ -143,6 +143,26 @@ namespace GUO.Game.UI.Gumps
                 long vram = (long)Godot.RenderingServer.GetRenderingInfo(Godot.RenderingServer.RenderingInfo.VideoMemUsed);
                 sb.Append($"- godot: draws {draws} objects {objects} prims {prims} vram {vram >> 20}MB\n");
 
+                // PORT DEVIATION (GUO): who is issuing the draws. The batcher's
+                // own counters show what it submitted and what broke its runs;
+                // the rest of the renderer's draw calls are the UI/gumps.
+                int Cut(UltimaBatcher2D.CutReason reason) => UltimaBatcher2D.LastCuts[(int)reason];
+                sb.Append($"- submit: cmds {UltimaBatcher2D.LastFrame.Commands} items {UltimaBatcher2D.LastFrame.Items} " +
+                          $"texSwitch {UltimaBatcher2D.LastFrame.TextureSwitches} estBatches {UltimaBatcher2D.LastKinds.Batches} " +
+                          $"world/ui ≈ {UltimaBatcher2D.LastKinds.Batches}/{Math.Max(0, draws - UltimaBatcher2D.LastKinds.Batches)}\n");
+                sb.Append($"- kinds: rect {UltimaBatcher2D.LastKinds.Rects} affine {UltimaBatcher2D.LastKinds.Affine} " +
+                          $"mesh {UltimaBatcher2D.LastKinds.Meshes} tri {UltimaBatcher2D.LastKinds.Triangles} " +
+                          $"cover {UltimaBatcher2D.LastKinds.CoverMeshes} coverRuns {UltimaBatcher2D.LastKinds.CoverRuns}\n");
+                sb.Append($"- cuts: begin {Cut(UltimaBatcher2D.CutReason.Begin)} mat {Cut(UltimaBatcher2D.CutReason.Material)} " +
+                          $"clip {Cut(UltimaBatcher2D.CutReason.Clip)} cover {Cut(UltimaBatcher2D.CutReason.Cover)} " +
+                          $"offset {Cut(UltimaBatcher2D.CutReason.Offset)} sampler {Cut(UltimaBatcher2D.CutReason.Sampler)}\n");
+                sb.Append($"- statics: head {GUO.Game.Scenes.GameScene.StaticsHeadMs:0.00}ms " +
+                          $"alpha {GUO.Game.Scenes.GameScene.StaticsAlphaMs:0.00}ms " +
+                          $"tail {GUO.Game.Scenes.GameScene.StaticsTailMs:0.00}ms | " +
+                          $"cot {GUO.Game.Scenes.GameScene.StaticsCotMs:0.00}ms " +
+                          $"hue {GUO.Game.Scenes.GameScene.StaticsHueMs:0.00}ms " +
+                          $"draw {GUO.Game.Scenes.GameScene.StaticsAppendMs:0.00}ms\n");
+
                 if (scene != null && World.InGame)
                 {
                     scene.GetFpsViewStats(out int mobiles, out int items, out int statics, out int multis, out int lands, out int fx);

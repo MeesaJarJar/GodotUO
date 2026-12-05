@@ -56,6 +56,12 @@ public sealed partial class UltimaBatcher2D
 
     private void CanvasMesh(Rid item, Rid mesh, Transform2D transform, Color color, Rid texture)
     {
+        if (!mesh.IsValid)
+        {
+            InvalidMeshSubmits++;
+            return;
+        }
+
         if (_canvasCommands == null)
             RenderingServer.CanvasItemAddMesh(item, mesh, transform, color, texture);
         else

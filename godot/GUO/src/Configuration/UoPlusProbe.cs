@@ -8,7 +8,6 @@ using GUO.Game.UI.Controls;
 using GUO.Game.UI.Gumps;
 using GUO.Renderer.Particles;
 using GUO.Renderer.Lights;
-using GUO.Renderer.Water;
 
 namespace GUO.Configuration;
 
@@ -31,21 +30,7 @@ public partial class UoPlusProbe : Node
             }
             foreach (var feature in UoPlusOptions.Features)
                 Check(!UoPlusOptions.Enabled(p, feature.Id), feature.Name + " defaults off");
-            Check(!AmbientParticles.Enabled(p) && !WaterRender.RipplesEnabled(p), "off paths skip work");
-            var legacyWater = JsonSerializer.Deserialize("{\"water_style\":\"uo\"}", ProfileJsonContext.DefaultToUse.Profile);
-            Check(WaterRender.RipplesEnabled(legacyWater), "legacy styled water preserves ripples");
-            Check(UoPlusOptions.Density(legacyWater, UoPlusFeature.WaterRipples) == 100,
-                "legacy styled water preserves its full disturbance strength");
-            var legacyDensity = JsonSerializer.Deserialize("{\"water_style\":\"uo\",\"uo_plus_densities\":{\"WaterRipples\":25}}", ProfileJsonContext.DefaultToUse.Profile);
-            Check(UoPlusOptions.Density(legacyDensity, UoPlusFeature.WaterRipples) == 25,
-                "an explicitly supplied ripple density survives migration");
-            var explicitOff = JsonSerializer.Deserialize("{\"water_style\":\"uo\",\"uo_plus_flags\":0}", ProfileJsonContext.DefaultToUse.Profile);
-            Check(!WaterRender.RipplesEnabled(explicitOff), "explicit saved off survives migration");
-            var newWater = new Profile { WaterStyle = "uo" };
-            Check(!WaterRender.RipplesEnabled(newWater), "new styled water starts off");
-            UoPlusOptions.DisableAll(legacyWater);
-            var migrated = JsonSerializer.Deserialize(JsonSerializer.Serialize(legacyWater, ProfileJsonContext.DefaultToUse.Profile), ProfileJsonContext.DefaultToUse.Profile);
-            Check(!WaterRender.RipplesEnabled(migrated), "disabled migrated profile stays disabled after reload");
+            Check(!AmbientParticles.Enabled(p), "off paths skip work");
             p = JsonSerializer.Deserialize("{\"ambient_fog\":true,\"ambient_particle_density\":31,\"spell_lighting\":true}", ProfileJsonContext.DefaultToUse.Profile);
             Check(UoPlusOptions.Enabled(p, UoPlusFeature.Fog) && UoPlusOptions.Density(p, UoPlusFeature.Fog) == 31,
                 "legacy particle fields remain readable");
@@ -66,10 +51,6 @@ public partial class UoPlusProbe : Node
             UoPlusOptions.Set(copy, UoPlusFeature.Leaves, true, 999);
             Check(!UoPlusOptions.Enabled(copy, UoPlusFeature.Fog) && UoPlusOptions.Requested(copy, UoPlusFeature.Fog), "zero hides without losing checkbox");
             Check(UoPlusOptions.Density(copy, UoPlusFeature.Leaves) == 100, "density clamps");
-            copy.WaterStyle = "uo";
-            Check(WaterRender.RipplesEnabled(copy), "non-Classic water plus flag enables ripples");
-            copy.WaterStyle = WaterRender.Classic;
-            Check(!WaterRender.RipplesEnabled(copy), "Classic never simulates ripples");
 #if GUO_LABS
             var weather = new Labs.Weather.WeatherSettings();
             Labs.Weather.WeatherLab.SyncProfile(weather, copy);
@@ -103,7 +84,7 @@ public partial class UoPlusProbe : Node
             Check(RealtimeLightEffects.Collect(200, lights, 0, includeSpells: SpellLighting.Enabled(copy)) == 1
                 && lights[0].X == 1, "disable clears spells and preserves generic hooks");
             RealtimeLightEffects.Clear();
-            GD.Print("[UO+ options] PASS: defaults, legacy profiles, independent persisted flags/densities, clamps, zero density, water prerequisites, build availability, spell density, disable all");
+            GD.Print("[UO+ options] PASS: defaults, legacy profiles, independent persisted flags/densities, clamps, zero density, build availability, spell density, disable all");
             return true;
         }
         catch (Exception e) { GD.PrintErr("[UO+ options] FAIL: " + e); return false; }

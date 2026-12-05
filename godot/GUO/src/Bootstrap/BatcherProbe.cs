@@ -155,6 +155,8 @@ public partial class BatcherProbe : Node
         Stage("incremental cover candidates");
         await VerifyRetainedCanvas(batcher, viewport);
         Stage("retained canvas commands");
+        await VerifyStaleMeshGuard(batcher, viewport);
+        Stage("stale mesh guard and retirement");
         await VerifyCanvasClearPrefix(batcher, viewport);
         Stage("active-prefix canvas clear");
         await VerifyDeferredVisibility(batcher, viewport);

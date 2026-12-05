@@ -1043,6 +1043,18 @@ namespace GUO.Game.Scenes
                         long meshAt = GUO.Utility.RuntimeTimings.Now();
                         done += batcher.DrawStaticMeshSprite(next.Mesh, next.Object.MeshSpriteIndex, _meshOffsetX, _meshOffsetY);
                         GUO.Utility.RuntimeTimings.Add(GUO.Utility.RuntimeTimings.Stage.MeshSprite, meshAt);
+
+                        // PORT DEVIATION (GUO): the staff Normals overlay also
+                        // covers statics drawn from a chunk mesh (their
+                        // StaticView.Draw never runs).
+                        if (next.Object is GameObjects.Static or GameObjects.Multi)
+                        {
+                            GUO.Renderer.Normals.NormalOverlay.DrawStatic(
+                                batcher, next.Object.Graphic,
+                                next.Object.RealScreenPosition.X,
+                                next.Object.RealScreenPosition.Y,
+                                next.Depth);
+                        }
                     }
                     continue;
                 }

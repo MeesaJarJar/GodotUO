@@ -198,7 +198,7 @@ namespace GUO.Game.UI.Gumps
         private NiceButton _setAsNewDefault;
 
         // video
-        private Checkbox _use_old_status_gump, _statusGumpBarMutuallyExclusive, _windowBorderless, _enableDeathScreen, _enableBlackWhiteEffect, _altLights, _enableLight, _enableShadows, _enableShadowsStatics, _auraMouse, _runMouseInSeparateThread, _useColoredLights, _darkNights, _partyAura, _hideChatGradient, _animatedWaterEffect;
+        private Checkbox _use_old_status_gump, _statusGumpBarMutuallyExclusive, _windowBorderless, _enableDeathScreen, _enableBlackWhiteEffect, _altLights, _enableLight, _enableShadows, _enableShadowsStatics, _auraMouse, _runMouseInSeparateThread, _useColoredLights, _darkNights, _partyAura, _hideChatGradient;
         private Checkbox _enhancedHD; // PORT DEVIATION (GUO): Enhanced HD repaint detail
         private Checkbox _superRes; // PORT DEVIATION (GUO): SuperRes 4x runtime upscale
         // PORT DEVIATION (GUO): the one-line effective-state labels of the GUO page's detail buttons.
@@ -2542,18 +2542,6 @@ namespace GUO.Game.UI.Gumps
                 )
             );
 
-            section4.Add
-            (
-                _animatedWaterEffect = AddCheckBox
-                (
-                    null,
-                    ResGumps.AnimatedWaterEffect,
-                    _currentProfile.AnimatedWaterEffect,
-                    startX,
-                    startY
-                )
-            );
-
             // PORT DEVIATION (GUO): Enhanced HD, HD filtering moved to the GUO page; realtime lights,
             // lighting speed mode, UO+ effects and water belong to the GUO detail panels only.
 
@@ -4348,7 +4336,6 @@ namespace GUO.Game.UI.Gumps
                     _runMouseInSeparateThread.IsChecked = true;
                     _auraMouse.IsChecked = true;
                     _partyAura.IsChecked = true;
-                    _animatedWaterEffect.IsChecked = false;
                     _partyAuraColorPickerBox.Hue = 0x0044;
 
                     break;
@@ -5047,7 +5034,6 @@ namespace GUO.Game.UI.Gumps
             Client.Game.IsMouseVisible = Settings.GlobalSettings.RunMouseInASeparateThread = _runMouseInSeparateThread.IsChecked;
 
             _currentProfile.AuraOnMouse = _auraMouse.IsChecked;
-            _currentProfile.AnimatedWaterEffect = _animatedWaterEffect.IsChecked;
 
             // PORT DEVIATION (GUO): Enhanced HD toggle flip clears the HD
             // cache and re-bakes the world (dirty chunks via Reapply).

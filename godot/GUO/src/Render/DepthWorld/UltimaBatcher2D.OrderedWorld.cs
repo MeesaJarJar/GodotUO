@@ -22,7 +22,6 @@ public sealed partial class UltimaBatcher2D
     internal bool OrderedWorldRecording => _orderedWorld?.Recording == true;
 
     // Built once: a string argument makes a new StringName every frame.
-    private static readonly StringName ParamWaterModel = "water_model";
     private static readonly StringName ParamHueTexture = "hue_texture";
     private static readonly StringName ParamLightTexture = "light_texture";
     private static readonly StringName ParamBrightlight = "brightlight";
@@ -31,7 +30,7 @@ public sealed partial class UltimaBatcher2D
 
     // Capability is established before the gather can omit resident statics.
     internal bool CanAdmitDepthWorld(bool supported) => DepthWorldProbe.Enabled && OrderedWorldCapture.Enabled && supported
-        && RenderingServer.IsOnRenderThread() && !_mirroring && !GpuWorld.Enabled && !BatchedWorld
+        && RenderingServer.IsOnRenderThread() && !_mirroring && !GpuWorld.Enabled && !RunBatching
         && _currentTarget != null && _currentTarget.Width > 0 && _currentTarget.Height > 0
         && _clipStack.Count == 0 && (_orderedWorld == null || _orderedWorld.CanBegin);
 
@@ -88,6 +87,7 @@ public sealed partial class UltimaBatcher2D
     internal void BeginOrderedWorld(bool supported, Vector2I probeSize = default)
     {
         OrderedWorldCapture.LastFrameOnPass = false;
+        _deferredSplats.Clear();
         _orderedWorld?.ClearSurfaceBinding();
         if (!OrderedWorldCapture.Enabled) return;
         if (_retainCanvasFrame)
@@ -100,7 +100,7 @@ public sealed partial class UltimaBatcher2D
             OrderedWorldCapture.Fallback("separate render thread unsupported by deferred canvas replay");
             return;
         }
-        if (!supported || _mirroring || GpuWorld.Enabled || BatchedWorld || _sampler != SamplerState.PointClamp)
+        if (!supported || _mirroring || GpuWorld.Enabled || RunBatching || _sampler != SamplerState.PointClamp)
         {
             OrderedWorldCapture.Fallback("unsupported underlay, mirroring, sampler, batched world or legacy GPU pass");
             return;
@@ -113,11 +113,6 @@ public sealed partial class UltimaBatcher2D
             return;
         }
         _orderedProbeSize = size;
-        if (_material.GetShaderParameter(ParamWaterModel).AsInt32() != 0)
-        {
-            OrderedWorldCapture.Fallback("styled water");
-            return;
-        }
         try { _orderedWorld ??= new OrderedWorldCapture(_material, _meshMaterial); }
         catch (InvalidOperationException error) { OrderedWorldCapture.Fallback(error.Message); return; }
         _orderedWorld.Rejected = OpenOrderedRawGroup;
@@ -141,7 +136,12 @@ public sealed partial class UltimaBatcher2D
     internal void EndOrderedWorld()
     {
         EndOrderedGroup();
-        if (!OrderedWorldRecording) return;
+        if (!OrderedWorldRecording)
+        {
+            ReplayDeferredSplats();
+            return;
+        }
+
         FlushRun();
         if (_clipStack.Count != _orderedStackDepth + 1)
             _orderedWorld.Reject("unbalanced clip stack");
@@ -165,6 +165,37 @@ public sealed partial class UltimaBatcher2D
         Vector2I size = _currentTarget != null ? new Vector2I(_currentTarget.Width, _currentTarget.Height) : _orderedProbeSize;
         RenderingServer.CanvasItemAddTextureRect(_orderedPresenter, new Rect2(Vector2.Zero, size), _orderedWorld.Texture.GetRid());
         _orderedWorld.End(_orderedCanvas, _orderedPresenter);
+        Cut();
+        // The world (and its speed-light pass) is committed at this point;
+        // adding the splat meshes now leaves the lighting model untouched.
+        ReplayDeferredSplats();
+    }
+
+    /// <summary>
+    /// Draws the splat meshes that were deferred during ordered recording.
+    /// They land over the presented world in the same render target, so the
+    /// light composite still applies; only depth sorting against the ordered
+    /// capture is lost (the capture has no stream for a billboard mesh).
+    /// </summary>
+    private void ReplayDeferredSplats()
+    {
+        if (_deferredSplats.Count == 0)
+        {
+            return;
+        }
+
+        var replay = _deferredSplats.ToArray();
+        _deferredSplats.Clear();
+        // PORT DEVIATION (GUO): painter order over the presented world. The
+        // ordered capture makes the world painter-sorted, and depth increases
+        // with the screen Y of the object's base, so ascending depth draws the
+        // farther splat first and the nearer one over it.
+        System.Array.Sort(replay, static (a, b) => a.Depth.CompareTo(b.Depth));
+        for (int i = 0; i < replay.Length; i++)
+        {
+            DrawSplatMeshNow(replay[i].Mesh, replay[i].Transform);
+        }
+
         Cut();
     }
 

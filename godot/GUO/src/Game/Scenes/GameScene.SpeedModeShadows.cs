@@ -28,6 +28,14 @@ internal partial class GameScene
     // capture before the walk, the walk itself, and the caster projections.
     internal static double SpeedShadowGridMs, SpeedShadowPhysicalMs, SpeedShadowScanMs, SpeedShadowCastMs;
     internal static long SpeedShadowWindowHits, SpeedShadowWindowMisses;
+    // PORT DEVIATION (GUO): last frame's polar/structural lamp selection, so
+    // the selection can be sticky instead of regrouping from scratch each
+    // frame. Positions are stored, not indices: the source list is re-sorted
+    // each frame and the pointer light can move a tile, shifting every index.
+    private readonly int[] _polarSelected = new int[10];
+    private int _polarSelectedCount;
+    private readonly System.Numerics.Vector3[] _polarPrevious = new System.Numerics.Vector3[10];
+    private int _polarPreviousCount;
     // PORT DEVIATION (GUO): perf. The window/god-ray gather walks every object
     // of every visible chunk for a handful of openings. Its whole input is
     // watermarked by SpeedWindowKey; on a match the patches computed for the
@@ -54,6 +62,7 @@ internal partial class GameScene
     internal int SpeedWindowCount=>_speedShadows?.Windows.Count??0;
     internal int SpeedSunStampCount=>_speedShadows?.Sun.Count??0;
     internal string SpeedSunSource { get; private set; }
+    private static string _lastSunLogKey;
 
     // Called after the core has retired its previous ticket and built reaches.
     // The existing profile and validated world clock are read at this seam.
@@ -118,13 +127,37 @@ internal partial class GameScene
 #else
         var sky=SunShadowProjection.Resolve(_world.ShardClock,RealtimeAmbientLevel(),Time.Ticks);
 #endif
-        // PORT DEVIATION (GUO): pinned sun direction wins over the shard clock.
-        if (profile.SunAngleOverride)
+        // PORT DEVIATION (GUO): one simulated time of day drives the sun. The
+        // manual pinned angle and the Sun / moon brightness slider are ignored
+        // while auto is on; turning it off restores the old controls.
+        bool timeOfDay = profile.SpeedModeTimeOfDayAuto;
+        var cycle = SunCycle.At(profile.SpeedModeTimeOfDay);
+        if (timeOfDay)
+        {
+            sky = (cycle.Direction, cycle.Length, cycle.Strength, "time-of-day");
+        }
+        else if (profile.SunAngleOverride)
         {
             var pinned = SunShadowProjection.FromAngles(profile.SunAzimuth, profile.SunAltitude);
             sky = (pinned.Direction, pinned.Length, pinned.Strength, "profile-angle");
         }
         SpeedSunSource=sky.Source;
+        float appliedBrightness = timeOfDay
+            ? cycle.Brightness
+            : SunCycle.AmbientPercent(profile) * 0.01f;
+        Vector3 appliedTint = timeOfDay ? cycle.Tint : Vector3.One;
+        string sunKey = $"{timeOfDay}|{cycle.Time:0.00}|{appliedBrightness:0.00}|" +
+            $"{sky.Source}|{sky.Direction.X:0.000}|{sky.Direction.Y:0.000}|" +
+            $"{sky.Length:0.00}|{sky.Strength:0.00}";
+        if (sunKey != _lastSunLogKey)
+        {
+            _lastSunLogKey = sunKey;
+            GD.Print($"[sun] time={cycle.Time:0.00} elev={cycle.ElevationDeg:0.0} deg " +
+                $"azim={cycle.AzimuthDeg:0.0} deg brightness={appliedBrightness:0.00} " +
+                $"strength={sky.Strength:0.00} length={sky.Length:0.00} " +
+                $"tint=({appliedTint.X:0.00},{appliedTint.Y:0.00},{appliedTint.Z:0.00}) " +
+                $"body={cycle.Body} source={sky.Source}");
+        }
         frame.SunShadowStrength=sun ? sky.Strength : 0;
         if(sun && sky.Strength>0 || inputs.Requested>0 && frame.Count>0 || inputs.ShelterEnabled) {
             // Physical source is independent of visible chunks and roof cutaways.
@@ -139,7 +172,6 @@ internal partial class GameScene
         Vector2 direction=new(ray.X-ray.Y,ray.X+ray.Y);
         direction=direction.Normalized();
         Transform2D view=matrix;
-        Span<int> selected=stackalloc int[10];
         // PORT DEVIATION (GUO): characters are shadow observers too, so a lamp
         // beside a visible mobile is admitted even when it is not near the
         // player. Without this a character only shadowed under the player's
@@ -151,13 +183,26 @@ internal partial class GameScene
             if(observerCount>=observers.Length) break;
             observers[observerCount++]=new N3(mobile.X,mobile.Y,mobile.Z);
         }
-        int selectedCount=PolarShadowGeometry.Select(inputs.Lamps.AsSpan(0,frame.Count),inputs.Viewer,inputs.Requested,selected,
-            observers[..observerCount]);
+        // PORT DEVIATION (GUO): the polar/structural selection is sticky (see
+        // Select's previous argument), matched by lamp position. In a field of
+        // similar lamps, or with a mobile walking between them, the two nearest
+        // swap places every frame without it; the swapped-out lamp loses its
+        // polar reach and its structural certification, which reads as that
+        // lamp flickering.
+        int selectedCount=PolarShadowGeometry.Select(inputs.Lamps.AsSpan(0,frame.Count),inputs.Viewer,inputs.Requested,_polarSelected,
+            observers[..observerCount],_polarPrevious.AsSpan(0,_polarPreviousCount));
+        for(int i=0;i<selectedCount;i++) _polarPrevious[i]=inputs.Lamps[_polarSelected[i]].Position;
+        _polarSelectedCount=selectedCount;
+        _polarPreviousCount=selectedCount;
         if(selectedCount>0 && inputs.PhysicalWorld!=null) {
-            inputs.StructuralLampOffer=selected[0];
-            inputs.PhysicalLamp=PhysicalLampProjection.Create(inputs.PhysicalWorld,inputs.Lamps[selected[0]],
-                new N2(frame.Origin.X,frame.Origin.Y),selected[0]);
+            inputs.StructuralLampOffer=_polarSelected[0];
+            inputs.PhysicalLamp=PhysicalLampProjection.Create(inputs.PhysicalWorld,inputs.Lamps[_polarSelected[0]],
+                new N2(frame.Origin.X,frame.Origin.Y),_polarSelected[0]);
         }
+        // PORT DEVIATION (GUO): name the shadow selection. A still scene must
+        // keep the same structural lamp and the same polar count; a change here
+        // flips a lamp between certified-visible and reach-shadowed light.
+        GUO.Renderer.Lights.LightFrameTrace.Shadows(inputs.StructuralLampOffer,selectedCount);
         long physicalAt=System.Diagnostics.Stopwatch.GetTimestamp();
         SpeedShadowPhysicalMs=(physicalAt-gridAt)*1000.0/System.Diagnostics.Stopwatch.Frequency;
         // PORT DEVIATION (GUO): perf. With both window light and god rays off
@@ -203,12 +248,13 @@ internal partial class GameScene
         long scanAt=System.Diagnostics.Stopwatch.GetTimestamp();
         SpeedShadowScanMs=(scanAt-physicalAt)*1000.0/System.Diagnostics.Stopwatch.Frequency;
         CollectSpeedStaticShadows(inputs,batcher,view,direction,sky.Length,sky.Strength);
-        CollectSpeedMobileShadows(inputs,batcher,view,direction,sky.Length,sky.Strength,selected[..selectedCount]);
+        CollectSpeedMobileShadows(inputs,batcher,view,direction,sky.Length,sky.Strength,_polarSelected.AsSpan(0,selectedCount));
         long castAt=System.Diagnostics.Stopwatch.GetTimestamp();
         SpeedShadowCastMs=(castAt-scanAt)*1000.0/System.Diagnostics.Stopwatch.Frequency;
         // PORT DEVIATION (GUO): task 1136. Enhanced shadows exist this frame only with a sun shadow
         // (strength > 0) or a selected lamp shadow; at night with no lamp in reach there are none.
         GuoEffectPolicy.EnhancedShadowsProduced=(sun && sky.Strength>0) || selectedCount>0;
+        GUO.Renderer.Lights.LightFrameTrace.Sky(sky.Strength,sun,inputs.Sun.Count);
         frame.RenderInputs=inputs.RenderCallback; frame.RenderPatches=inputs.PatchCallback; frame.ReleaseInputs=inputs.ReleaseCallback;
     }
 

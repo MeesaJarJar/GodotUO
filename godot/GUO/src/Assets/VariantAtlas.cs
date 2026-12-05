@@ -7,6 +7,7 @@ using System.Text.Json;
 using GUO.Game;
 using GUO.Game.Managers;
 using GUO.Workspace;
+using GUO.Compat;
 
 namespace GUO.Assets
 {
@@ -15,6 +16,9 @@ namespace GUO.Assets
     {
         Static,
         Land,
+        // PORT DEVIATION (GUO): the 64x64 stretched-land texmap source used by
+        // the L4 neural terrain lab, distinct from the 44x44 flat-land art.
+        Texmap,
     }
 
     /// <summary>
@@ -31,6 +35,10 @@ namespace GUO.Assets
         internal sealed class VariantImage
         {
             public Godot.Texture2D Texture;
+            // PORT DEVIATION (GUO): variants may be cells of an atlas page (the
+            // L4 neural terrain lab); the full-image files still set the full
+            // rect here so every draw path can use one source rect.
+            public Rectangle Uv;
             public int Width;
             public int Height;
         }
@@ -58,11 +66,21 @@ namespace GUO.Assets
             Path.Combine(dir ?? "", theme + ".theme.json");
 
         public static string ImageFile(VariantKind kind, int id) =>
-            $"{(kind == VariantKind.Land ? "land" : "static")}_0x{id:X4}.png";
+            kind switch
+            {
+                VariantKind.Land => $"land_0x{id:X4}.png",
+                VariantKind.Texmap => $"texmap_0x{id:X4}.png",
+                _ => $"static_0x{id:X4}.png",
+            };
 
         public static VariantKind KindFromFileName(string file)
         {
             string name = Path.GetFileName(file ?? "").ToLowerInvariant();
+            if (name.StartsWith("texmap_"))
+            {
+                return VariantKind.Texmap;
+            }
+
             return name.StartsWith("land_") ? VariantKind.Land : VariantKind.Static;
         }
 
@@ -96,6 +114,7 @@ namespace GUO.Assets
             _preview[(kind, id)] = new VariantImage
             {
                 Texture = texture,
+                Uv = new Rectangle(0, 0, w, h),
                 Width = w,
                 Height = h,
             };
@@ -208,6 +227,7 @@ namespace GUO.Assets
                 return new VariantImage
                 {
                     Texture = texture,
+                    Uv = new Rectangle(0, 0, w, h),
                     Width = w,
                     Height = h,
                 };
@@ -231,6 +251,20 @@ namespace GUO.Assets
             {
                 return preview;
             }
+
+#if GUO_LABS
+            // PORT DEVIATION (GUO): opt-in L4 neural terrain lab. Its page cache
+            // wins over themed files while it is enabled; off by default, so the
+            // default build and a disabled lab take exactly the old path.
+            if (kind is VariantKind.Land or VariantKind.Texmap)
+            {
+                VariantImage labImage = GUO.Labs.TerrainVariants.Resolve(world, x, y, kind, graphic);
+                if (labImage != null)
+                {
+                    return labImage;
+                }
+            }
+#endif
 
             int facet = world?.MapIndex ?? -1;
             foreach (ThemeManager.ActiveTheme a in ThemeManager.Active)

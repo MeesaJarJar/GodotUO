@@ -7,7 +7,6 @@ using System.Collections.Generic;
 using GUO.Configuration;
 using GUO.Game.Managers;
 using GUO.Game.UI.Controls;
-using GUO.Renderer.Water;
 
 namespace GUO.Game.UI.Gumps;
 
@@ -20,6 +19,10 @@ internal sealed class UoPlusOptionsGump : Gump
     private HSliderBar _speedNightFloor,_speedSoften;
     // PORT DEVIATION (GUO): light shaping (range/brightness, sun/moon).
     private HSliderBar _speedLightRange,_speedLightBrightness,_speedAmbientBrightness,_speedLightEnergy;
+    // PORT DEVIATION (GUO): one simulated day drives the sun; the manual sun
+    // and Sun / moon brightness sliders are overrides ignored while this is on.
+    private HSliderBar _speedTimeOfDay;
+    private Checkbox _speedTimeOfDayAuto;
     // PORT DEVIATION (GUO): parallel Atmosphere layer.
     private Checkbox _atmoEnabled,_atmoShafts;
     private HSliderBar _atmoMoteDensity,_atmoMoteLightCatch,_atmoMoteSize,_atmoMoteSizeMax,_atmoMoteDrift,_atmoParticleCap;
@@ -48,10 +51,6 @@ internal sealed class UoPlusOptionsGump : Gump
     private Combobox _overviewStyle;
     private Combobox _touchUi;
     private bool _defaultsStaged;
-    private Combobox _water;
-    private string[] _waterIds;
-    private Checkbox _shardWater;
-    private bool _shardAcceptedAtOpen;
     private Action _refreshDependents = () => { };
 #if GUO_LABS
     private StbTextBox _tiles;
@@ -71,7 +70,7 @@ internal sealed class UoPlusOptionsGump : Gump
     {
         GuoSection.Lighting => "GUO: Lighting and shadows",
         GuoSection.Weather => "GUO: Weather and ambience",
-        GuoSection.World => "GUO: World map and water",
+        GuoSection.World => "GUO: World map",
         _ => "GUO",
     };
 
@@ -233,7 +232,13 @@ internal sealed class UoPlusOptionsGump : Gump
             { ButtonParameter=5,IsSelectable=false });y+=42;
 #endif
         if (!Renderer.SpeedMode.SpeedModeDebug.Supported) {
-            area.Add(new Label(Renderer.SpeedMode.SpeedModeDebug.UnavailableReason, true, 0x0386, Width-70, 1) { X=4, Y=y }); y += 40;
+            // PORT DEVIATION (GUO): a browser cannot run the Depth World, but it
+            // does run the classic realtime lights (ADR-0039); when those are on
+            // the sliders below drive them, so say so instead of "unavailable".
+            string note = _profile.RealtimeLights
+                ? "Enhanced lighting needs the Depth World. These settings drive the classic realtime lights instead."
+                : Renderer.SpeedMode.SpeedModeDebug.UnavailableReason;
+            area.Add(new Label(note, true, 0x0386, Width-70, 1) { X=4, Y=y }); y += 40;
         }
         area.Add(new Label("Night floor (%)",true,0xFFFF,font:1) { X=4,Y=y });
         _speedNightFloor=new HSliderBar(4,y+22,Width-110,0,100,System.Math.Clamp(_profile.SpeedModeNightFloor,0,100),
@@ -258,10 +263,34 @@ internal sealed class UoPlusOptionsGump : Gump
         _speedLightEnergy=new HSliderBar(4,y+22,Width-110,25,1000,System.Math.Clamp(_profile.SpeedModeLightEnergy,25,1000),
             HSliderBarStyle.MetalWidgetRecessedBar,true,5,0xFFFF);
         area.Add(_speedLightEnergy); y+=54;
-        area.Add(new Label("Sun / moon brightness (%)",true,0xFFFF,font:1) { X=4,Y=y });
+        var ambientLabel = new Label("Sun / moon brightness (%)", true, 0xFFFF, font: 1) { X = 4, Y = y };
+        area.Add(ambientLabel);
         _speedAmbientBrightness=new HSliderBar(4,y+22,Width-110,0,200,System.Math.Clamp(_profile.SpeedModeAmbientBrightness,0,200),
             HSliderBarStyle.MetalWidgetRecessedBar,true,1,0xFFFF);
         area.Add(_speedAmbientBrightness); y+=54;
+        // PORT DEVIATION (GUO): the simulated day. It derives the sun angle,
+        // shadow length/strength, ambient brightness and warm/cool tint; the
+        // Sun / moon brightness and pinned angle sliders are then overrides.
+        _speedTimeOfDayAuto = new Checkbox(0xD2, 0xD3, "Time of day drives the sun", 1, 0xFFFF)
+            { X = 4, Y = y, IsChecked = _profile.SpeedModeTimeOfDayAuto };
+        area.Add(_speedTimeOfDayAuto);
+        _speedTimeOfDayAuto.ValueChanged += (_, _) =>
+        {
+            _profile.SpeedModeTimeOfDayAuto = _speedTimeOfDayAuto.IsChecked;
+            _refreshDependents();
+        };
+        y += 30;
+        var timeLabel = new Label($"Time of day: {_profile.SpeedModeTimeOfDay:00.00}",
+            true, 0xFFFF, font: 1) { X = 4, Y = y };
+        area.Add(timeLabel);
+        y += 24;
+        _speedTimeOfDay = new HSliderBar(4, y, Width - 110, 0, 24,
+            System.Math.Clamp((int)System.Math.Round(_profile.SpeedModeTimeOfDay), 0, 24),
+            HSliderBarStyle.MetalWidgetRecessedBar, true, 1, 0xFFFF);
+        _speedTimeOfDay.ValueChanged += (_, _) =>
+            timeLabel.Text = $"Time of day: {_speedTimeOfDay.Value:00}:00";
+        area.Add(_speedTimeOfDay);
+        y += 54;
 
         // --- Atmosphere (parallel layer; full customization). ---------------
         area.Add(new Label("- Atmosphere -", true, 0xFFFF, font: 1) { X = 4, Y = y }); y += 28;
@@ -382,12 +411,39 @@ internal sealed class UoPlusOptionsGump : Gump
             { X = 4, Y = y, IsChecked = _profile.RealtimeLights };
         area.Add(_realtimeLights);
         area.Add(new Label("Used only when enhanced lighting is off or unavailable.", true, 0x0386, Width - 70, 1) { X = 4, Y = y + 24 });
+        // PORT DEVIATION (GUO): ticking the box enables the lighting sliders at
+        // once (they used to wait for Apply, and were speed-mode gated).
+        _realtimeLights.ValueChanged += (_, _) => _refreshDependents();
         y += 54;
         AddFeatureRows(area, ref y, GuoOptions.LightingFeatures);
         void SpeedControls() {
-            bool enabled=_speedMode.IsEnabled && _speedMode.IsChecked;
+            // PORT DEVIATION (GUO): the classic realtime lights run this same
+            // detail set on platforms without the Depth World (the web).
+            bool classic = _realtimeLights != null && _realtimeLights.IsChecked;
+            bool enabled=(_speedMode.IsEnabled && _speedMode.IsChecked) || classic;
+            // The UO+ daylight slider also drives canvas daylight: the classic
+            // target and the classic realtime target. It is enabled whenever
+            // enhanced lighting is not staged; the realtime-only controls keep
+            // their existing speed/classic gating.
+            bool classicCanvas = !EnhancedStaged;
+            bool ambientEnabled = enabled || classicCanvas;
+            bool timeOfDayUi = !System.OperatingSystem.IsBrowser();
+            bool auto = timeOfDayUi && _speedTimeOfDayAuto != null && _speedTimeOfDayAuto.IsChecked;
+            ambientLabel.Text = auto
+                ? "Sun / moon brightness (time of day)"
+                : (classicCanvas
+                    ? "Canvas daylight brightness (%)"
+                    : "Sun / moon brightness (%)");
             _speedNightFloor.IsEnabled=_speedSoften.IsEnabled=enabled;
-            _speedLightRange.IsEnabled=_speedLightBrightness.IsEnabled=_speedAmbientBrightness.IsEnabled=enabled;
+            _speedLightRange.IsEnabled=_speedLightBrightness.IsEnabled=enabled;
+            _speedAmbientBrightness.IsEnabled=ambientEnabled && !auto;
+            if(_speedTimeOfDay!=null) _speedTimeOfDay.IsEnabled=ambientEnabled && timeOfDayUi;
+            if(_speedTimeOfDayAuto!=null) _speedTimeOfDayAuto.IsEnabled=ambientEnabled && timeOfDayUi;
+            // The manual sun angle is a true override only when the simulated
+            // day is off; otherwise the cycle owns direction, height and tint.
+            if(_sunAngleOverride!=null) _sunAngleOverride.IsEnabled=enabled && !auto;
+            if(_sunAzimuth!=null) _sunAzimuth.IsEnabled=enabled && !auto && _sunAngleOverride.IsChecked;
+            if(_sunAltitude!=null) _sunAltitude.IsEnabled=enabled && !auto && _sunAngleOverride.IsChecked;
             if(_speedLightEnergy!=null) _speedLightEnergy.IsEnabled=enabled;
 #if GUO_LABS
             _localClock.IsEnabled=enabled;
@@ -491,26 +547,6 @@ internal sealed class UoPlusOptionsGump : Gump
         _overview.ValueChanged += (_, _) => _overviewStyle.IsEnabled = _overview.IsChecked;
         area.Add(_overviewStyle);
         y += 42;
-        area.Add(new Label("Water style", true, 0xFFFF, font: 1) { X = 4, Y = y });
-        var waterChoices = WaterRender.PlayerChoiceLists(_profile);
-        _waterIds = waterChoices.Ids;
-        _water = new Combobox(150, y, Width - 230, waterChoices.Names, WaterRender.PlayerChoiceIndex(_profile), font: 1);
-        area.Add(_water);
-        y += 34;
-        if (WaterRender.ShardPolicy != null)
-        {
-            _shardAcceptedAtOpen = WaterRender.ShardAccepted(_profile);
-            var shardDescription = new Label(WaterRender.ShardDescription, true, 0x0386, Width - 90, 1) { X = 4, Y = y };
-            area.Add(shardDescription);
-            y += shardDescription.Height + 12;
-            _shardWater = new Checkbox(0xD2, 0xD3, "Use this shard's water settings (consent)", 1, 0xFFFF)
-                { X = 4, Y = y, IsChecked = _shardAcceptedAtOpen };
-            area.Add(_shardWater);
-            // A newly accepted policy starts at its default. Reopen to choose
-            // another permitted style; no staged edit changes the live profile.
-            _shardWater.ValueChanged += (_, _) => _water.IsEnabled = _shardWater.IsChecked == _shardAcceptedAtOpen;
-            y += 34;
-        }
         AddFeatureRows(area, ref y, GuoOptions.WorldFeatures);
     }
 
@@ -555,6 +591,11 @@ internal sealed class UoPlusOptionsGump : Gump
             _profile.SpeedModeLightBrightness=_speedLightBrightness.Value;
             _profile.SpeedModeLightEnergy=_speedLightEnergy.Value;
             _profile.SpeedModeAmbientBrightness=_speedAmbientBrightness.Value;
+            if (_speedTimeOfDay != null)
+            {
+                _profile.SpeedModeTimeOfDay = _speedTimeOfDay.Value;
+                _profile.SpeedModeTimeOfDayAuto = _speedTimeOfDayAuto.IsChecked;
+            }
             if (_atmoEnabled != null)
             {
                 _profile.AtmosphereEnabled = _atmoEnabled.IsChecked;
@@ -607,11 +648,7 @@ internal sealed class UoPlusOptionsGump : Gump
             _profile.ExperimentalWorldOverview = _overview.IsChecked;
             _profile.WorldOverviewStyle = System.Math.Clamp(_overviewStyle.SelectedIndex, 0, 3);
             _profile.TouchUi = _touchUi.SelectedIndex == 0 ? null : _touchUi.SelectedIndex == 1;
-            bool acceptShard = _shardWater?.IsChecked == true && !_defaultsStaged;
-            WaterRender.AcceptShard(_profile, acceptShard);
-            if (acceptShard == _shardAcceptedAtOpen)
-                WaterRender.SetPlayerChoice(_profile, _waterIds[System.Math.Clamp(_water.SelectedIndex, 0, _waterIds.Length - 1)]);
-            if (_defaultsStaged) { _profile.WaterStyle = WaterRender.Classic; _profile.ShardWaterStyle = ""; }
+            if (_defaultsStaged) { _profile.ShardWaterStyle = ""; }
         }
         // Feature rows exist only for this section's features.
         foreach (var (id, row) in _rows) UoPlusOptions.Set(_profile, id, row.Toggle.IsChecked, row.Density.Value);
@@ -634,6 +671,8 @@ internal sealed class UoPlusOptionsGump : Gump
             _speedNightFloor.Value=_speedSoften.Value=3;
             _speedLightRange.Value=_speedLightBrightness.Value=_speedAmbientBrightness.Value=100;
             _speedLightEnergy.Value=100;
+            if (_speedTimeOfDay != null) _speedTimeOfDay.Value = 12;
+            if (_speedTimeOfDayAuto != null) _speedTimeOfDayAuto.IsChecked = true;
             if (_atmoEnabled != null)
             {
                 _atmoEnabled.IsChecked = false;
@@ -666,8 +705,6 @@ internal sealed class UoPlusOptionsGump : Gump
             _overview.IsChecked = false;
             _overviewStyle.SelectedIndex = 0;
             _overviewStyle.IsEnabled = false;
-            if (_shardWater != null) _shardWater.IsChecked = false;
-            _water.SelectedIndex = 0;
         }
         foreach (var row in _rows.Values) { row.Toggle.IsChecked = false; row.Density.Value = 50; }
         _refreshDependents();

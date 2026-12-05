@@ -12,14 +12,9 @@ internal partial class GameScene
 {
     private SpeedModeWeatherRuntime _speedWeatherRuntime;
 
-    partial void BindSpeedLightTarget(UltimaBatcher2D batcher, Texture2D lightTarget,
-        Vector4 targetPixelBounds, Vector3 ambient)
-        => GUO.Renderer.Water.WaterRender.BindLightTarget(batcher, lightTarget, targetPixelBounds, ambient);
-
     partial void ClearSpeedLightTarget(UltimaBatcher2D batcher)
     {
         _speedWeatherRuntime?.ResetFrame();
-        GUO.Renderer.Water.WaterRender.ClearLightTarget(batcher);
     }
 
     private void ResetSpeedWeatherFrame()

@@ -109,6 +109,8 @@ if [ "${GuoLabs:-false}" = "true" ]; then
     echo "[smoke] UO+ weather Labs contract"
     "$GODOT_CONSOLE" --headless --path "$UO_GODOT_PROJECT" --quit-after 60 res://src/Labs/Weather/WeatherProbe.tscn || FAIL=1
     "$GODOT_CONSOLE" --headless --path "$UO_GODOT_PROJECT" --quit-after 60 res://src/Labs/WaterRain/WaterRainProbe.tscn || FAIL=1
+    echo "[smoke] neural terrain variants Labs contract"
+    "$GODOT_CONSOLE" --headless --path "$UO_GODOT_PROJECT" --quit-after 60 res://src/Labs/TerrainVariants/TerrainVariantsProbe.tscn || FAIL=1
 fi
 
 echo

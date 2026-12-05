@@ -21,6 +21,12 @@ internal sealed partial class OrderedWorldDevice
     private Vector2I _appliedSurfaceOrigin;
     // PORT DEVIATION (GUO): last art-bump percent uploaded with the origin.
     private int _appliedArtBump=-1;
+    // PORT DEVIATION (GUO): Stage 1 parallax depth, 1/10000 units.
+    private int _appliedParallax=-1;
+    // PORT DEVIATION (GUO): change-only floor-normal source diagnostic.
+    private static string _lastFloorSource;
+    // PORT DEVIATION (GUO): change-only surface-path presence diagnostic.
+    private static string _lastSurfacePresence;
     private bool _surfaceOriginValid;
     internal Vector2I SurfaceOrigin { get; private set; }
     private Rid _surfaceGeometry, _surfaceOrder, _surfaceStates, _surfaceResidentGeometry, _surfaceResidentOrder;
@@ -210,14 +216,51 @@ internal sealed partial class OrderedWorldDevice
         try
         {
             EnsureSurfaceRT();
+            // PORT DEVIATION (GUO): change-only proof the surface pass is
+            // writing static receivers, not only floors. The normal data
+            // itself is reported by Art's [height] lines.
+            int staticRows = 0;
+            foreach (SurfaceRow row in rows)
+            {
+                int kind = (int)(row.Data & 15u);
+                if (kind >= 2 && kind != 6) staticRows++;
+            }
+
+            int residentQuads = 0;
+            if (resident != null)
+                foreach (var draw in resident.Draws) residentQuads += (int)draw.Count;
+            string presence = $"static={staticRows > 0}|dynamic={rows.Length > 0}|" +
+                $"resident={residentQuads > 0}";
+            if (presence != _lastSurfacePresence)
+            {
+                _lastSurfacePresence = presence;
+                GD.Print($"[surface] dynamicRows={rows.Length} staticRows={staticRows} " +
+                    $"residentQuads={residentQuads} segments={segments.Length}");
+            }
+
             // PORT DEVIATION (GUO): art-derived bump strength rides in the
             // origin buffer's spare word (percent). It changes only when the
             // slider moves, so the upload stays on the same path as the origin.
             int artBump = Math.Clamp(ProfileManager.CurrentProfile?.SpeedModeArtBump ?? 0, 0, 100);
-            if (!_surfaceOriginValid || _appliedSurfaceOrigin!=origin || _appliedArtBump!=artBump) {
-                Span<int> originRow=stackalloc int[4] { origin.X,origin.Y,artBump,0 };
+            // PORT DEVIATION (GUO): change-only floor-normal diagnostic. The
+            // per-texel art promotion was reverted (diagonal sawtooth on the
+            // land atlas edge), so the G-buffer floor source is the per-tile
+            // MoGe normal plus the user's Art bump detail.
+            int floorRelief = ProfileManager.CurrentProfile?.SpeedModeFloorNormalStrength ?? 0;
+            string floorKey = $"terrain-per-tile|{artBump}|{floorRelief}";
+            if (floorKey != _lastFloorSource)
+            {
+                _lastFloorSource = floorKey;
+                GD.Print($"[floor] source=terrain-per-tile artBump={artBump} " +
+                    $"relief={floorRelief} (per-texel art mix reverted: sawtooth)");
+            }
+            int parallax = (int)MathF.Round(EffectiveParallax() * 10000f);
+            if (!_surfaceOriginValid || _appliedSurfaceOrigin!=origin || _appliedArtBump!=artBump
+                || _appliedParallax!=parallax) {
+                Span<int> originRow=stackalloc int[4] { origin.X,origin.Y,artBump,parallax };
                 Upload(_surfaceOriginBuffer,MemoryMarshal.AsBytes(originRow),0);
                 _appliedSurfaceOrigin=origin; _surfaceOriginValid=true; _appliedArtBump=artBump;
+                _appliedParallax=parallax;
             }
             SurfaceOrigin=origin;
             if (!rows.IsEmpty)

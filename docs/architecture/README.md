@@ -52,5 +52,7 @@ it is taken even if its file has not landed yet.
 | 0047 | Bounded item-art capacity with explicit content profiles | work/art-capacity-20261028 (proposed; offline contract only) |
 | 0048 | Lighting speed mode with a native surface buffer | work/guo-lighting-next-20261031 (opt-in; qualification ongoing) |
 | 0049 | Physical structure and native receivers for enhanced lighting | work/guo-lighting-next-20261031 (Britain implementation authorized 2026-10-31) |
+| 0050 | Volumetric water surface | parallel branch (proposed; file present) |
+| 0051 | Neural terrain variants in Labs | work/terrain-variants-20261122 (accepted; L4 experiment) |
 
-Next free: 0050 (0045 is the wide-zoom overview ADR; 0046 is reserved by the map paging lab branch).
+Next free: 0052 (0045 is the wide-zoom overview ADR; 0046 is reserved by the map paging lab branch).

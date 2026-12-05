@@ -218,6 +218,20 @@ namespace GUO.Game.GameObjects
             UpdateTextCoordsV();
         }
 
+        /// <summary>
+        /// PORT DEVIATION (GUO): the camera moved but this object did not, so
+        /// its screen position is the old one plus a constant. The projection
+        /// is linear in the camera offset, so this is exact.
+        /// </summary>
+        public void ShiftRealScreenPosition(int dx, int dy)
+        {
+            RealScreenPosition.X += dx;
+            RealScreenPosition.Y += dy;
+            IsPositionChanged = false;
+
+            UpdateTextCoordsV();
+        }
+
         public void SetInWorldTile(ushort x, ushort y, sbyte z)
         {
             X = x;

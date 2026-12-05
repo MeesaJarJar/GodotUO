@@ -279,6 +279,13 @@ internal static class UoTheme
     private static readonly Dictionary<ushort, Image> _images = new();
     private static readonly Dictionary<ushort, Texture2D> _textures = new();
 
+    // One readback per atlas page, not one per gump. Texture2D.GetImage()
+    // copies the whole page (a 2048x2048 page is 16 MB) from the GPU, and the
+    // theme asks for dozens of gumps in a row while it builds; on the web that
+    // burst exhausted the wasm heap and the client died in PostFxMenu._Ready.
+    // The pages are released by Reset() when the client data changes.
+    private static readonly Dictionary<Texture2D, Image> _atlases = new();
+
     /// <summary>A gump as an image of its own (a copy out of the atlas), or null.</summary>
     public static Image GumpImage(ushort id)
     {
@@ -299,16 +306,11 @@ internal static class UoTheme
             return null;
         }
 
-        Image atlas = info.Texture.GetImage();
+        Image atlas = AtlasImage(info.Texture);
 
         if (atlas == null)
         {
             return null;
-        }
-
-        if (atlas.GetFormat() != Image.Format.Rgba8)
-        {
-            atlas.Convert(Image.Format.Rgba8);
         }
 
         Image image = atlas.GetRegion(new Rect2I(info.UV.X, info.UV.Y, info.UV.Width, info.UV.Height));
@@ -322,6 +324,31 @@ internal static class UoTheme
         }
 
         _images[id] = image;
+
+        return image;
+    }
+
+    /// <summary>The page a gump lives on, read back once and kept in RGBA8.</summary>
+    private static Image AtlasImage(Texture2D texture)
+    {
+        if (_atlases.TryGetValue(texture, out Image cached))
+        {
+            return cached;
+        }
+
+        Image image = texture.GetImage();
+
+        if (image == null)
+        {
+            return null;
+        }
+
+        if (image.GetFormat() != Image.Format.Rgba8)
+        {
+            image.Convert(Image.Format.Rgba8);
+        }
+
+        _atlases[texture] = image;
 
         return image;
     }
@@ -538,6 +565,13 @@ internal static class UoTheme
         _plate = null;
         _images.Clear();
         _textures.Clear();
+
+        foreach (Image atlas in _atlases.Values)
+        {
+            atlas.Dispose();
+        }
+
+        _atlases.Clear();
     }
 
     /// <summary>
