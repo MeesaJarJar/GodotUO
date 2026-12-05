@@ -288,6 +288,9 @@ internal sealed partial class OrderedWorldDevice
                         _rd.DrawListSetPushConstant(list,MemoryMarshal.AsBytes(push),144);
                         _rd.DrawListDraw(list,false,1,6); SpeedLightDrawCalls++;
                     }
+                    // PORT DEVIATION (GUO): volumetric sun shafts, additive over
+                    // the lights in the same HDR target.
+                    DrawSunShafts(list, frame);
                 }
                 finally { _rd.DrawListEnd(); }
             }
@@ -348,5 +351,9 @@ internal sealed partial class OrderedWorldDevice
         FreeSpeedSet(ref _speedLightSet); FreeSpeedSet(ref _speedAmbientSet); Free(ref _speedCurvesBuffer); Free(ref _speedReachSampler);
         Free(ref _speedLightPipeline); Free(ref _speedLightShader);
         Free(ref _speedLightFramebuffer); Free(ref _speedLight);
+        // PORT DEVIATION (GUO): sun shafts own a pipeline, sampler and set.
+        Free(ref _shaftsPipeline); Free(ref _shaftsShader); Free(ref _shaftsSampler);
+        if (_shaftsSet.IsValid) { Free(ref _shaftsSet); }
+        _shaftsMask = default;
     }
 }

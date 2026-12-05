@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: BSD-2-Clause
+#version 450
+// PORT DEVIATION (GUO): volumetric sun shafts.
+//
+// A screen-space march along the sun's screen direction over the projected sun
+// occlusion mask (the same mask the light pass uses for sun shadows, one texel
+// per target pixel). A sample that is not occluded contributes light; the
+// weights decay with distance, so a pixel sees the air between it and the sun.
+// Because the mask is real projected geometry, a shaft stops at a wall and
+// starts again past a window or a gap: nothing is drawn through a blocker.
+//
+// Output is additive (the light target is HDR and its pipeline blends One/One).
+layout(set = 0, binding = 0) uniform sampler2D sun_mask;
+layout(push_constant, std430) uniform Shafts {
+    vec4 screen;   // xy target size, zw unit screen direction toward the sun
+    vec4 params;   // x strength, y decay per step, z steps, w step length (pixels)
+    vec4 colour;   // rgb sun tint, w unused
+} pc;
+layout(location = 0) out vec4 out_colour;
+
+void main() {
+    ivec2 size = ivec2(pc.screen.xy);
+    // The mask can be coarser than the target; map target pixels onto it.
+    ivec2 msize = textureSize(sun_mask, 0);
+    vec2 mscale = vec2(msize) / vec2(max(size, ivec2(1)));
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    vec2 dir = pc.screen.zw;
+    float strength = pc.params.x;
+    float decay = pc.params.y;
+    int steps = int(pc.params.z + 0.5);
+    float step_len = pc.params.w;
+
+    // Interleaved-gradient dither on the march start: the classic fix for the
+    // banding a fixed-length march leaves across a gradient.
+    float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+    vec2 pos = vec2(pixel) + dir * (jitter * step_len);
+
+    float lit = 0.0;
+    float weight = 1.0;
+    float total = 0.0;
+    for (int i = 0; i < steps; i++) {
+        pos += dir * step_len;
+        ivec2 at = ivec2(clamp(pos * mscale, vec2(0.0), vec2(msize - 1)));
+        float occluded = clamp(texelFetch(sun_mask, at, 0).r, 0.0, 1.0);
+        lit += (1.0 - occluded) * weight;
+        total += weight;
+        weight *= decay;
+    }
+    lit = total > 0.0 ? lit / total : 0.0;
+
+    // A fully clear march is flat sky, not a shaft: raising it to a power keeps
+    // the bright rays near the sun and drops the uniform haze.
+    float shaft = pow(clamp(lit, 0.0, 1.0), 3.0);
+    out_colour = vec4(pc.colour.rgb * (shaft * strength), 0.0);
+}

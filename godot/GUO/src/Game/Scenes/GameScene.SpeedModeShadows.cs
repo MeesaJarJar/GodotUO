@@ -164,6 +164,15 @@ internal partial class GameScene
             sky = (pinned.Direction, pinned.Length, pinned.Strength, "profile-angle");
         }
         SpeedSunSource=sky.Source;
+        // PORT DEVIATION (GUO): the shaft march runs in screen space. The iso
+        // projection maps world (x, y) to screen (x - y, x + y); `Direction` is
+        // the light's travel direction, so negate it to point at the sun.
+        {
+            var d = sky.Direction;
+            var screen = new Vector2(-(d.X - d.Y), -(d.X + d.Y));
+            frame.SunScreenDirection = screen.LengthSquared() > 1e-6f ? screen.Normalized() : Vector2.Zero;
+            frame.SunColour = timeOfDay ? cycle.Tint : Vector3.One;
+        }
         float appliedBrightness = timeOfDay
             ? cycle.Brightness
             : SunCycle.AmbientPercent(profile) * 0.01f;
