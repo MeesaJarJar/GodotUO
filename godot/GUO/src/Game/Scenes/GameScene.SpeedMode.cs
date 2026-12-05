@@ -30,8 +30,7 @@ internal partial class GameScene
             return n;
         }
     }
-    private ulong _cursorLightMs;
-    // PORT DEVIATION (GUO): largest shaded light quad, in screen pixels.
+    private ulong _cursorLightMs;    // PORT DEVIATION (GUO): largest shaded light quad, in screen pixels.
     private const float MaxLightPixelRadius = 420f;
     // PORT DEVIATION (GUO): one entry per emitting object per frame, so the
     // chunk scan and the draw-time offers cannot add the same light twice.
@@ -204,8 +203,32 @@ internal partial class GameScene
 
     // PORT DEVIATION (GUO): ADR-0048. Offers are collected by the existing
     // AddLight path; only reach maps are evaluated here, never the full field.
+    private static bool _displacementProfileApplied;
+
+    /// <summary>
+    /// PORT DEVIATION (GUO): displacement and parallax are persisted profile
+    /// fields now; they used to be session-only statics set by the lab or a
+    /// command-line flag. Apply them once, and let an explicit flag win.
+    /// </summary>
+    private static void ApplyDisplacementProfile()
+    {
+        if (_displacementProfileApplied) return;
+        _displacementProfileApplied = true;
+        Profile profile = ProfileManager.CurrentProfile;
+        if (profile == null) return;
+        if (GUO.Renderer.DepthWorld.OrderedWorldDevice.DisplacementScale <= 0f)
+            GUO.Renderer.DepthWorld.OrderedWorldDevice.DisplacementScale = profile.SpeedModeDisplacement;
+        if (GUO.Renderer.DepthWorld.OrderedWorldDevice.ParallaxDepth <= 0f)
+            GUO.Renderer.DepthWorld.OrderedWorldDevice.ParallaxDepth = profile.SpeedModeParallax;
+    }
+
     private void DrawSpeedLights(UltimaBatcher2D batcher,RenderTargets targets,ref Transform2D matrix)
     {
+        // PORT DEVIATION (GUO): displacement and parallax used to be session
+        // only, so a lighting-lab setting vanished on restart. Apply the stored
+        // profile once, before the first speed frame; a command-line flag that
+        // already set the static wins (it is not 0).
+        ApplyDisplacementProfile();
         // PORT DEVIATION (GUO): one deterministic owner of LightOverride per
         // frame. In speed mode this path owns it and starts from nothing; in
         // any other mode it only drops the override it set last frame, so the

@@ -35,6 +35,19 @@ internal partial class GameScene
     // still reports its counters. They stay zero unless the verifier is ported.
     internal static readonly bool SpeedWindowVerify=System.Environment.GetEnvironmentVariable("GUO_SPEED_WINDOW_VERIFY")=="1";
     internal static long SpeedWindowVerifyFrames,SpeedWindowVerifyMismatches,SpeedWindowVerifyObjects;
+
+    private static string _lastShaftGates = string.Empty;
+
+    /// <summary>Why the window/god-ray walk is (not) running, once per change.</summary>
+    private static void LogShaftGates(bool windows, bool sunShadows, float strength)
+    {
+        string signature = $"{windows}|{sunShadows}|{strength:0.00}";
+        if (signature == _lastShaftGates) return;
+        _lastShaftGates = signature;
+        GUO.Utility.Logging.Log.Info(
+            $"[shafts] window_light={windows} sun_shadows={sunShadows} sun_strength={strength:0.00} " +
+            $"walk={(windows ? "on" : "off")} (needs window light, a window in view and a lit sun)");
+    }
     // PORT DEVIATION (GUO): last frame's polar/structural lamp selection, so
     // the selection can be sticky instead of regrouping from scratch each
     // frame. Positions are stored, not indices: the source list is re-sorted
@@ -221,6 +234,9 @@ internal partial class GameScene
         // PORT DEVIATION (GUO): perf. With both window light and god rays off
         // the walk below adds nothing (CollectSpeedWindow is its only effect),
         // as upstream's own `windows || shafts` guard already implies.
+        // PORT DEVIATION (GUO): why the window/god-ray walk is (not) running, so
+        // "no god rays" is answerable from the log instead of guessed at.
+        LogShaftGates(windows, sun, sky.Strength);
         if(windows || shafts) {
             if(CanReuseSpeedWindows(frame,ray,sky.Length,sky.Strength,RealtimeAmbientLevel(),view,windows,shafts,sun))
             {

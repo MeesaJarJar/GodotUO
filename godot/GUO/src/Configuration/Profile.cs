@@ -598,6 +598,25 @@ namespace GUO.Configuration
         }
         public bool SpeedModeReflections { get; set; } = true;
         public bool SpeedModeFog { get; set; } = true;
+        // PORT DEVIATION (GUO): Stage 1 displacement / parallax on statics,
+        // persisted so a lighting-lab setting survives a restart. 0 is off; both
+        // are ignored unless SpeedModeNormalMaps is on.
+        private float _speedModeDisplacement;
+        public float SpeedModeDisplacement
+        {
+            get => _speedModeDisplacement;
+            set => _speedModeDisplacement = float.IsFinite(value)
+                ? Math.Clamp(value, 0f, 2f)
+                : 0f;
+        }
+        private float _speedModeParallax;
+        public float SpeedModeParallax
+        {
+            get => _speedModeParallax;
+            set => _speedModeParallax = float.IsFinite(value)
+                ? Math.Clamp(value, 0f, 1f)
+                : 0f;
+        }
         // PORT DEVIATION (GUO): art-derived normals on the canvas sprite path
         // (web and Compatibility). The slope comes from the sprite's own
         // luminance, so no baked normal map is needed; 0 keeps upstream's

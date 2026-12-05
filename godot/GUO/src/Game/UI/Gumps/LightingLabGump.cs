@@ -132,6 +132,8 @@ namespace GUO.Game.UI.Gumps
                     break;
                 case 2 when index < DisplacementValues.Length:
                     OrderedWorldDevice.DisplacementScale = DisplacementValues[index];
+                    if (ProfileManager.CurrentProfile is { } displacementProfile)
+                        displacementProfile.SpeedModeDisplacement = DisplacementValues[index];
                     GameActions.Print(World, $"Displacement: {DisplacementValues[index]:0.##}.");
                     break;
                 case 3 when index < StepValues.Length:
@@ -151,6 +153,8 @@ namespace GUO.Game.UI.Gumps
                     break;
                 case 6 when index < ParallaxValues.Length:
                     OrderedWorldDevice.ParallaxDepth = ParallaxValues[index];
+                    if (ProfileManager.CurrentProfile is { } parallaxProfile)
+                        parallaxProfile.SpeedModeParallax = ParallaxValues[index];
                     GameActions.Print(World, $"Parallax: {ParallaxValues[index]:0.##}.");
                     break;
                 case 7 when index < TimeValues.Length:
