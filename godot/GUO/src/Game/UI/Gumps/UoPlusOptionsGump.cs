@@ -40,7 +40,7 @@ internal sealed class UoPlusOptionsGump : Gump
     private Checkbox _speedNormalMaps,_speedAo,_cursorLight;
     private Checkbox _sunAngleOverride;
     private HSliderBar _sunAzimuth,_sunAltitude,_lightShafts;    private HSliderBar _speedShadowSoftness;
-    private HSliderBar _speedSpecular,_speedGloss,_speedFloorNormals,_speedArtBump,_gumpRelief;
+    private HSliderBar _speedSpecular,_speedGloss,_speedFloorNormals,_speedArtBump,_canvasArtNormals,_gumpRelief;
     private Label _normalStatus;
     // PORT DEVIATION (GUO): ADR-0048 weather sub-options.
     private Checkbox _speedWeather,_speedReflections,_speedFog;
@@ -393,6 +393,12 @@ internal sealed class UoPlusOptionsGump : Gump
         _speedArtBump = new HSliderBar(4, y + 22, Width - 110, 0, 100,
             System.Math.Clamp(_profile.SpeedModeArtBump, 0, 100), HSliderBarStyle.MetalWidgetRecessedBar, true, 1, 0xFFFF);
         area.Add(_speedArtBump); y += 54;
+        // PORT DEVIATION (GUO): the same idea on the canvas sprite path (web and
+        // Compatibility), which has no surface pass to bake a normal into.
+        area.Add(new Label("Canvas art normals (%)", true, 0xFFFF, font: 1) { X = 4, Y = y });
+        _canvasArtNormals = new HSliderBar(4, y + 22, Width - 110, 0, 100,
+            System.Math.Clamp(_profile.CanvasArtNormals, 0, 100), HSliderBarStyle.MetalWidgetRecessedBar, true, 1, 0xFFFF);
+        area.Add(_canvasArtNormals); y += 54;
         _normalStatus = new Label(NormalStatusText(), true, 0x0386, Width - 70, 2) { X = 4, Y = y };
         area.Add(_normalStatus);
         y += Math.Max(_normalStatus.Height, 30) + 6;
@@ -459,6 +465,7 @@ internal sealed class UoPlusOptionsGump : Gump
             if(_speedGloss!=null) _speedGloss.IsEnabled=enabled;
             if(_speedFloorNormals!=null) _speedFloorNormals.IsEnabled=enabled;
             if(_speedArtBump!=null) _speedArtBump.IsEnabled=enabled;
+        if(_canvasArtNormals!=null) _canvasArtNormals.IsEnabled=enabled;
             if(_normalStatus!=null) _normalStatus.Text=NormalStatusText();
         }
 #if GUO_LABS
@@ -633,6 +640,7 @@ internal sealed class UoPlusOptionsGump : Gump
             _profile.SpeedModeGloss=_speedGloss.Value;
             _profile.SpeedModeFloorNormalStrength=_speedFloorNormals.Value;
             _profile.SpeedModeArtBump=_speedArtBump.Value;
+        _profile.CanvasArtNormals=_canvasArtNormals.Value;
         }
         if (_weather)
         {
@@ -688,7 +696,7 @@ internal sealed class UoPlusOptionsGump : Gump
             _speedShadowSoftness.Value=100;
             _speedSunShadows.IsChecked=_speedWindowLight.IsChecked=true;
             _speedNormalMaps.IsChecked=_speedAo.IsChecked=false;
-            _speedSpecular.Value=100; _speedGloss.Value=40; _speedFloorNormals.Value=0; _speedArtBump.Value=0;
+            _speedSpecular.Value=100; _speedGloss.Value=40; _speedFloorNormals.Value=0; _speedArtBump.Value=0; _canvasArtNormals.Value=0;
         }
         if (_weather)
         {

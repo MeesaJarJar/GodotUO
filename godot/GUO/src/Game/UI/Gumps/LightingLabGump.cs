@@ -24,6 +24,7 @@ namespace GUO.Game.UI.Gumps
         private static readonly int[] FloorValues = { 0, 20, 50, 80 };
         private static readonly int[] ArtValues = { 0, 20, 40, 60 };
         private static readonly float[] ParallaxValues = { 0f, 0.2f, 0.5f };
+        private static readonly int[] CanvasValues = { 0, 25, 50, 75, 100 };
         private static readonly int[] TimeValues = { 6, 9, 12, 15, 18, 21, 0 };
         private static readonly string[] TimeLabels = { "06:00", "09:00", "12:00", "15:00", "18:00", "21:00", "00:00" };
 
@@ -35,7 +36,7 @@ namespace GUO.Game.UI.Gumps
             AcceptMouseInput = true;
             CanCloseWithEsc = true;
             Width = 520;
-            Height = 340;
+            Height = 378;
             X = 60;
             Y = 60;
 
@@ -48,15 +49,16 @@ namespace GUO.Game.UI.Gumps
             Row("Floor relief", 154, FloorValues, 400);
             Row("Art bump", 192, ArtValues, 500);
             Row("Parallax", 230, ParallaxValues, 600);
-            RowLabels("Time of day", 268, TimeLabels, 700);
+            Row("Canvas normals", 268, CanvasValues, 800);
+            RowLabels("Time of day", 306, TimeLabels, 700);
 
             _status = new Label(string.Empty, true, 0xFFFF, Width - 150, 0)
             {
                 X = 12,
-                Y = 302,
+                Y = 340,
             };
             Add(_status);
-            Add(new NiceButton(Width - 130, 298, 118, 28, ButtonAction.Activate, "Close", 0)
+            Add(new NiceButton(Width - 130, 336, 118, 28, ButtonAction.Activate, "Close", 0)
             {
                 ButtonParameter = 999,
             });
@@ -106,6 +108,7 @@ namespace GUO.Game.UI.Gumps
                 $"Steps {OrderedWorldDevice.DisplacementSteps} | " +
                 $"Floor {profile?.SpeedModeFloorNormalStrength ?? 0} | " +
                 $"Art {profile?.SpeedModeArtBump ?? 0} | " +
+                $"Canvas {profile?.CanvasArtNormals ?? 0} | " +
                 $"Parallax {OrderedWorldDevice.ParallaxDepth:0.##} | " +
                 $"Time {profile?.SpeedModeTimeOfDay ?? 12f:00.00} " +
                 $"{(profile?.SpeedModeTimeOfDayAuto == true ? "auto" : "manual")}";
@@ -158,6 +161,12 @@ namespace GUO.Game.UI.Gumps
                     }
                     GameActions.Print(World,
                         $"Time of day: {TimeLabels[index]} (sun driven by time).");
+                    break;
+                case 8 when index < CanvasValues.Length:
+                    if (ProfileManager.CurrentProfile is { } canvasProfile)
+                        canvasProfile.CanvasArtNormals = CanvasValues[index];
+                    GameActions.Print(World,
+                        $"Canvas art normals: {CanvasValues[index]} (web and Compatibility sprite path).");
                     break;
             }
 

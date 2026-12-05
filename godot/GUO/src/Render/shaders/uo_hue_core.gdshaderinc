@@ -76,6 +76,13 @@ uniform float ui_cursor_radius = 260.0;
 uniform float gump_relief = 0.0;
 uniform float ui_gump_pass = 0.0;
 
+// PORT DEVIATION (GUO): art-derived normals for the canvas path (web and
+// Compatibility). The slope comes from the sprite's own luminance, so no baked
+// normal map is needed. art_relief 0 leaves the lighting expression exactly as
+// upstream's; art_light defaults to upstream's fixed direction.
+uniform float art_relief = 0.0;
+uniform vec3 art_light = vec3(0.0, 0.70710678, 0.70710678);
+
 varying vec4 packed_hue;
 
 // PORT DEVIATION (GUO): water render modes, ADR-0037. Inert under Classic.
@@ -104,12 +111,25 @@ vec3 get_rgb(float gray, float hue) {
 // Upstream's get_light. Written in upstream's order rather than the tidier
 // `mix(base, 0.85355339, 1 - bright)`: the two are equal in real arithmetic and
 // not in floats, and this is the one the .fx evaluates.
-float get_light() {
+// PORT DEVIATION (GUO): art-derived normals. art_light keeps z at 0.70710678,
+// so a flat surface reads the same base as upstream's fixed direction and only
+// the slopes change; at art_relief 0 both branches are skipped and the
+// expression is upstream's exactly. `art_n` is the per-pixel normal the caller
+// derived from the art (see uo_shade).
+float get_light_n(vec3 art_n) {
 	vec3 light = normalize(UO_LIGHT_DIRECTION);
 	vec3 normal = normalize(land_normal);
+	if (art_relief > 0.0 && ui_gump_pass < 0.5) {
+		light = normalize(art_light);
+		normal = normalize(mix(normal, art_n, art_relief));
+	}
 	float base = (max(dot(normal, light), 0.0) / 2.0) + 0.5;
 
 	return base + ((brightlight * (base - 0.85355339)) - (base - 0.85355339));
+}
+
+float get_light() {
+	return get_light_n(vec3(0.0, 0.0, 1.0));
 }
 
 vec3 get_colored_light(float shader_index, float gray) {
@@ -176,6 +196,20 @@ vec4 uo_shade(vec4 color, vec2 screen_uv, vec2 screen_pixel_size) {
 		discard;
 	}
 
+	// PORT DEVIATION (GUO): art-derived normal for this sprite, from the
+	// luminance of its own pixels. Screen-space derivatives cost two
+	// instructions and no extra fetches, so this works on every canvas path
+	// (the web export included). The art is isometric, so rotate the gradient
+	// onto the light axes exactly as the Depth World's surface pass does.
+	vec3 art_n = vec3(0.0, 0.0, 1.0);
+	if (art_relief > 0.0 && ui_gump_pass < 0.5) {
+		float h = dot(color.rgb, vec3(0.299, 0.587, 0.114)) * color.a;
+		float hx = dFdx(h);
+		float hy = dFdy(h);
+		vec2 g = clamp(vec2(hx + hy, hy - hx) * (0.70710678 * 4.0), vec2(-1.0), vec2(1.0));
+		art_n = normalize(vec3(-g, 1.0));
+	}
+
 	// Unpack. The 8-bit channels arrive as n/255, so scaling by 255 and
 	// rounding recovers the byte exactly.
 	float hue = floor(packed_hue.r * 255.0 + 0.5) * 256.0
@@ -219,9 +253,9 @@ vec4 uo_shade(vec4 color, vec2 screen_uv, vec2 screen_pixel_size) {
 		// 31 is max red, so this selects the darkest pixel's colour in the hue.
 		color.rgb = get_rgb(1.0, hue);
 	} else if (mode == LAND) {
-		color.rgb *= get_light();
+		color.rgb *= get_light_n(art_n);
 	} else if (mode == LAND_COLOR) {
-		color.rgb = get_rgb(color.r, hue) * get_light();
+		color.rgb = get_rgb(color.r, hue) * get_light_n(art_n);
 	} else if (mode == SPECTRAL) {
 		alpha = 1.0 - (color.r * 1.5);
 		color.rgb = vec3(0.0);

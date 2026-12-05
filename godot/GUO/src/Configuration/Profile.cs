@@ -598,6 +598,23 @@ namespace GUO.Configuration
         }
         public bool SpeedModeReflections { get; set; } = true;
         public bool SpeedModeFog { get; set; } = true;
+        // PORT DEVIATION (GUO): art-derived normals on the canvas sprite path
+        // (web and Compatibility). The slope comes from the sprite's own
+        // luminance, so no baked normal map is needed; 0 keeps upstream's
+        // flat-normal shading exactly. Separate from SpeedModeArtBump, which
+        // drives the Depth World's surface pass.
+        private int _canvasArtNormals;
+        public int CanvasArtNormals
+        {
+            get => _canvasArtNormals;
+            set
+            {
+                int v = Math.Clamp(value, 0, 100);
+                if (v == _canvasArtNormals) return;
+                ProfileChangeLog.Changed("canvas_art_normals", _canvasArtNormals, v);
+                _canvasArtNormals = v;
+            }
+        }
         private int _speedModeMorningHaze;
         public int SpeedModeMorningHaze
         {

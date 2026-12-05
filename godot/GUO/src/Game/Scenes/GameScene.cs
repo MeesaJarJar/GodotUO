@@ -1735,6 +1735,9 @@ namespace GUO.Game.Scenes
 
             batcher.Begin(matrix);
             batcher.SetBrightlight(ProfileManager.CurrentProfile.TerrainShadowsLevel * 0.1f);
+            // PORT DEVIATION (GUO): art-derived normals for the canvas path
+            // (web and Compatibility). Off at 0, which is upstream's shading.
+            GUO.Renderer.Normals.ArtNormals.Push(batcher, ProfileManager.CurrentProfile);
 
             if (ProfileManager.CurrentProfile.UseCircleOfTransparency
                 && ProfileManager.CurrentProfile.CircleOfTransparencyType != 1) // gradient mode uses CPU alpha, not shader
