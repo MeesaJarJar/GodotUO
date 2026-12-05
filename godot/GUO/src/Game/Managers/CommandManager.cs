@@ -384,8 +384,12 @@ namespace GUO.Game.Managers
             );
 
             // PORT DEVIATION (GUO): in-game MoGe sprite->splat generator
-            // (tools/moge). Upstream has no generated content.
+            // (tools/moge). Upstream has no generated content. TOOLS only: the
+            // generator talks to ComfyUI through ComfyClient, which is an
+            // editor-side type, so a player export has nothing to draw here.
+#if TOOLS
             Register("moge", s => UIManager.Add(new MogeGump(_world)));
+#endif
 
             // PORT DEVIATION (GUO): offline pre-baked DLSS5 static-art override
             // toggle; off is byte-identical native for A/B proof (chat command,

@@ -61,6 +61,14 @@ namespace GUO.Renderer.Normals
         internal static int CompletedCount => _completed;
         internal static int FailedCount => _failed;
 
+        /// <summary>
+        /// False where the generator cannot run: it is tools/moge/moge_normals.py
+        /// (Python + PyTorch), so a browser tab has no process to start. The canvas
+        /// sprite path derives its relief in the shader instead
+        /// (Profile.CanvasArtNormals), so nothing is lost there.
+        /// </summary>
+        internal static readonly bool Available = !OperatingSystem.IsBrowser();
+
         /// <summary>Every distinct job ever accepted this session (queued once).</summary>
         internal static int AcceptedCount
         {
@@ -195,6 +203,15 @@ namespace GUO.Renderer.Normals
 
         internal static void Enqueue(bool isLand, ushort graphic, int w, int h, uint[] pixels)
         {
+            if (!Available)
+            {
+                // PORT DEVIATION (GUO): the generator is tools/moge/moge_normals.py,
+                // a Python/PyTorch tool. A browser has no process to start, so every
+                // job would fail; the canvas sprite path derives its relief in the
+                // shader instead (Profile.CanvasArtNormals).
+                return;
+            }
+
             if (w <= 0 || h <= 0 || pixels == null || pixels.Length < w * h)
             {
                 return;

@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause
+// PORT DEVIATION (GUO): TOOLS only. The generator drives ComfyUI through
+// ComfyClient, which is an editor-side type (#if TOOLS), so this panel does
+// not exist in a player export.
+#if TOOLS
 
 using System;
 using System.Collections.Concurrent;
@@ -3203,3 +3207,4 @@ namespace GUO.Game.UI.Gumps
         }
     }
 }
+#endif

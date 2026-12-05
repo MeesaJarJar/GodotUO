@@ -75,6 +75,9 @@ namespace GUO.Game.UI.Gumps
             {
                 ButtonParameter = (int)Buttons.BakeVisible,
                 IsSelectable = false,
+                // PORT DEVIATION (GUO): the generator is a Python tool; a browser
+                // cannot run it, so the button would only queue jobs that fail.
+                IsEnabled = NormalWorker.Available,
             });
             Add(new NiceButton(200, 330, 180, 28, ButtonAction.Activate, "Retry failed", 0)
             {
@@ -172,9 +175,11 @@ namespace GUO.Game.UI.Gumps
             var failedJobs = NormalWorker.FailedJobs();
             _failed.Text = BuildFailed(failedJobs);
 
-            _status.Text = NormalOverlay.Enabled
-                ? $"green = baked normal; drawn {NormalOverlay.DrawnLastFrame} static(s) last frame."
-                : "Overlay off. Bake visible asks for the statics drawn last frame.";
+            _status.Text = !NormalWorker.Available
+                ? "No normal generator in a browser: the canvas shader derives relief (Options > Lighting, Canvas art normals)."
+                : NormalOverlay.Enabled
+                    ? $"green = baked normal; drawn {NormalOverlay.DrawnLastFrame} static(s) last frame."
+                    : "Overlay off. Bake visible asks for the statics drawn last frame.";
 
             // Change-only overlay trace, once per state/count change.
             if (NormalOverlay.Enabled)

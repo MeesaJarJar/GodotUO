@@ -729,7 +729,8 @@ namespace GUO.Renderer.Arts
                 // PORT DEVIATION (GUO): lazy MoGe normal generation while playing.
                 try
                 {
-                    if (Configuration.ProfileManager.CurrentProfile?.SpeedModeNormalMaps == true)
+                    if (Configuration.ProfileManager.CurrentProfile?.SpeedModeNormalMaps == true
+                        && Normals.NormalWorker.Available)
                     {
                         var native = _artLoader.GetArt(isLand ? graphic : 0x4000u + graphic);
                         if (native.Width > 0 && native.Height > 0 && !native.Pixels.IsEmpty)
