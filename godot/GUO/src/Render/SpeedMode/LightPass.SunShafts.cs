@@ -27,6 +27,7 @@ internal sealed partial class OrderedWorldDevice
     private Rid _shaftsMask;
     private bool _shaftsFailed;
 
+
     private void EnsureSunShaftsRT()
     {
         if (_shaftsPipeline.IsValid || _shaftsFailed) return;
@@ -98,6 +99,7 @@ internal sealed partial class OrderedWorldDevice
 
         EnsureSunShaftsRT();
         if (_shaftsFailed || !_shaftsPipeline.IsValid) return false;
+
 
         BindSunShaftsSet(frame.SunMask);
 
