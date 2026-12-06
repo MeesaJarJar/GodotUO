@@ -166,6 +166,35 @@ vec3 uo_gump_relief_apply(vec3 rgb, float lr, float ld, vec2 screen_uv, vec2 scr
 	return clamp(rgb * (1.0 + k * 0.9) + warm * (k * 0.6), 0.0, 1.0);
 }
 
+
+// PORT DEVIATION (GUO): real depth for the UI pass. The relief below only
+// re-lights a flat texture; this is the parallax that actually moves the art.
+// The height is the sprite's own luminance, so a bevel, a stone frame or a
+// coin edge leans toward the pointer and the pixels behind it shift the other
+// way -- the same idea as the Depth World's parallax, applied to a gump.
+float uo_gump_height(sampler2D tex, vec2 uv) {
+	vec4 c = texture(tex, uv);
+	return dot(c.rgb, vec3(0.299, 0.587, 0.114)) * c.a;
+}
+
+vec2 uo_gump_parallax(sampler2D tex, vec2 uv, vec2 screen_uv, vec2 screen_pixel_size) {
+	if (ui_gump_pass < 0.5 || gump_relief < 0.001 || ui_cursor_strength < 0.001) {
+		return uv;
+	}
+	vec2 pixel = screen_uv * (1.0 / screen_pixel_size);
+	vec2 to_cursor = ui_cursor - pixel;
+	float fall = clamp(1.0 - length(to_cursor) / ui_cursor_radius, 0.0, 1.0);
+	if (fall < 0.05) {
+		return uv;
+	}
+	float h = uo_gump_height(tex, uv);
+	vec2 texel = 1.0 / vec2(textureSize(tex, 0));
+	vec2 dir = length(to_cursor) > 0.001 ? normalize(to_cursor) : vec2(0.0);
+	// Six texels at full height and full strength: enough to be unmistakably
+	// three-dimensional on a 44 px gump, small enough not to leave the sprite.
+	vec2 shifted = uv + vec2(dir.x, -dir.y) * texel * (h * 6.0 * fall * gump_relief);
+	return clamp(shifted, vec2(0.0005), vec2(0.9995));
+}
 vec3 uo_gump_relief(vec3 rgb, vec2 tex_uv, sampler2D tex, vec2 screen_uv, vec2 screen_pixel_size) {
 	if (ui_gump_pass < 0.5 || ui_cursor_strength < 0.001 || gump_relief < 0.001) {
 		return rgb;
