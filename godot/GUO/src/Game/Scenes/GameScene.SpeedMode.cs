@@ -78,6 +78,12 @@ internal partial class GameScene
     partial void PrepareSpeedShadowInputs(SpeedLightFrame frame,UltimaBatcher2D batcher,Transform2D matrix);
     partial void DisposeSpeedShadows();
     partial void ClearSpeedLightTarget(UltimaBatcher2D batcher);
+    // PORT DEVIATION (GUO): every light emits a second one this many UO Z
+    // above it. Two heights break the single-point polar shadow's hard spokes:
+    // one emitter's wall cut falls where the other's does not. The pair shares
+    // the light's energy so the scene keeps its brightness.
+    private const int SecondaryLightZ = 38;
+    private const float SecondaryLightShare = 0.5f;
     // PORT DEVIATION (GUO): nearby light scan. Uses a fixed tile radius around
     // the player rather than the view's chunk list, so light emission does not
     // depend on zoom, culling or whether the lamp itself was drawn.
@@ -339,9 +345,15 @@ internal partial class GameScene
             float brightMul=Math.Clamp(ProfileManager.CurrentProfile.SpeedModeLightBrightness,25,200)*0.01f;
             // PORT DEVIATION (GUO): raw energy multiplier (candle base ~0.05).
             float energyBoost=Math.Clamp(ProfileManager.CurrentProfile.SpeedModeLightEnergy,25,1000)*0.01f;
-            for(int i=0;i<frame.Count;i++)
+            float zoomLen=matrix.X.Length();
+            // PORT DEVIATION (GUO): two emitters per source, so the frame's
+            // light cap now counts pairs. Keep whole pairs and drop the rest
+            // rather than splitting one across the cap.
+            int sources=Math.Min(frame.Count,frame.Lights.Length/2);
+            int entries=sources*2;
+            for(int s=0;s<sources;s++)
             {
-                var source=_rtSources[i];
+                var source=_rtSources[s];
                 // Scale radius/energy before the reach cache so the footprint,
                 // falloff and pixel radius all agree. PORT DEVIATION (GUO): when
                 // the range is widened, spread the same energy over the larger
@@ -355,33 +367,46 @@ internal partial class GameScene
                 // seven of them were most of the frame cost. The radius is
                 // clamped before the reach map is built, so the falloff still
                 // completes inside the quad (no hard edge).
-                float zoomLen=matrix.X.Length();
                 float capTiles=MaxLightPixelRadius/MathF.Max(0.001f,1.6f*22f*zoomLen);
                 int radiusCapped=Math.Max(1,(int)MathF.Round(MathF.Min(source.Radius*rangeMul,capTiles)));
                 source=new RealtimeLightField.Source(source.X,source.Y,source.Z,
                     radiusCapped,source.Color,source.OffsetX,source.OffsetY,
                     source.Curve,source.Energy*energyMul,source.CustomCurve);
-                var reach=_rtField.GetSpeedReach(in source);
                 var centre=_rtField.LightOrigin(source.X,source.Y);
-                // The same wall standoff as ComputeReach, plus walking offsets.
-                source=new RealtimeLightField.Source(source.X,source.Y,source.Z,source.Radius,source.Color,
-                    source.OffsetX+centre.X-source.X-0.5f,source.OffsetY+centre.Y-source.Y-0.5f,
-                    source.Curve,source.Energy,source.CustomCurve);
-                float x=source.X+source.OffsetX+0.5f,y=source.Y+source.OffsetY+0.5f;
-                var pixel=matrix*new Vector2((x-y)*22-_offset.X,(x+y)*22-(source.Z+10)*4-_offset.Y);
-                // PORT DEVIATION (GUO): ADR-0048's ±2.5%, ~1 Hz lamp flicker is
-                // disabled for now (owner request, 2026-11-30). The term is kept
-                // here so it can be restored by returning the sine expression.
-                float flicker = 1f;
-                // PORT DEVIATION (GUO): the shaded quad is a screen-space rect and
-                // anything outside it is simply not drawn. A receiver above the
-                // light (a roof, an upper wall) projects higher on screen than the
-                // lamp's own tile, so a tight quad sliced the pool with a hard
-                // horizontal line at its top edge. The shader already bounds the
-                // pool by the world radius, so the quad can be generous.
-                frame.Lights[i]=new SpeedLightFrame.Entry { Source=source,Reach=reach,PixelCentre=pixel,
-                    PixelRadius=1.6f*source.Radius*22*zoomLen*1.35f,Flicker=flicker,ShadowRow=-1 };
+                for(int k=0;k<2;k++)
+                {
+                    int slot=s*2+k;
+                    if(slot>=entries) break;
+                    int z=source.Z+(k==0 ? 0 : SecondaryLightZ);
+                    float share=k==0 ? 1f-SecondaryLightShare : SecondaryLightShare;
+                    // The reach is per light: the raised twin sees over the low
+                    // walls its partner is cut by, which is the point of the pair.
+                    var emission=new RealtimeLightField.Source(source.X,source.Y,z,
+                        source.Radius,source.Color,source.OffsetX,source.OffsetY,
+                        source.Curve,source.Energy*share,source.CustomCurve);
+                    var reach=_rtField.GetSpeedReach(in emission);
+                    // The same wall standoff as ComputeReach, plus walking offsets.
+                    emission=new RealtimeLightField.Source(emission.X,emission.Y,emission.Z,emission.Radius,
+                        emission.Color,emission.OffsetX+centre.X-emission.X-0.5f,
+                        emission.OffsetY+centre.Y-emission.Y-0.5f,
+                        emission.Curve,emission.Energy,emission.CustomCurve);
+                    float x=emission.X+emission.OffsetX+0.5f,y=emission.Y+emission.OffsetY+0.5f;
+                    var pixel=matrix*new Vector2((x-y)*22-_offset.X,(x+y)*22-(emission.Z+10)*4-_offset.Y);
+                    // PORT DEVIATION (GUO): ADR-0048's ±2.5%, ~1 Hz lamp flicker is
+                    // disabled for now (owner request, 2026-11-30). The term is kept
+                    // here so it can be restored by returning the sine expression.
+                    float flicker = 1f;
+                    // PORT DEVIATION (GUO): the shaded quad is a screen-space rect and
+                    // anything outside it is simply not drawn. A receiver above the
+                    // light (a roof, an upper wall) projects higher on screen than the
+                    // lamp's own tile, so a tight quad sliced the pool with a hard
+                    // horizontal line at its top edge. The shader already bounds the
+                    // pool by the world radius, so the quad can be generous.
+                    frame.Lights[slot]=new SpeedLightFrame.Entry { Source=emission,Reach=reach,PixelCentre=pixel,
+                        PixelRadius=1.6f*emission.Radius*22*zoomLen*1.35f,Flicker=flicker,ShadowRow=-1 };
+                }
             }
+            frame.Count=entries;
             PrepareSpeedLightInputs(frame);
             using (var shadowTiming = new PerfStages.Scope(PerfStages.Stage.SpeedShadow))
                 PrepareSpeedShadowInputs(frame,batcher,matrix);
