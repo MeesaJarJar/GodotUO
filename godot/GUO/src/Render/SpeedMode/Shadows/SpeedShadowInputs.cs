@@ -119,8 +119,21 @@ internal sealed class SpeedShadowInputs
         return mask.Finish()!=null && !mask.Failed ? mask.ShadowRid : default;
     }
 
+    private static string _lastWindowRayKey = string.Empty;
+
     internal void RenderWindows(RenderingDevice rd,Rid framebuffer,Rid surface,Vector2I origin,Vector2I size)
     {
+        // PORT DEVIATION (GUO): why god rays are (not) drawn, once per change.
+        {
+            string key = $"{Rays.Count}|{Windows.Count}|{ShaftStrength:0.00}|{ShaftLength:0.00}|{ShaftDecay:0.00}|{_rays?.Failure != null}";
+            if (key != _lastWindowRayKey)
+            {
+                _lastWindowRayKey = key;
+                GUO.Utility.Logging.Log.Info(
+                    $"[windowrays] rays={Rays.Count} windows={Windows.Count} " +
+                    $"strength={ShaftStrength:0.00} length={ShaftLength:0.00} decay={ShaftDecay:0.00}");
+            }
+        }
         if(_rayGate.Consume(_generation,origin,size)) {
             _rays??=new WindowRayPassRd();
             if(!_rays.Draw(rd,framebuffer,surface,_rayMask,new N2(origin.X,origin.Y),size.X,size.Y,
