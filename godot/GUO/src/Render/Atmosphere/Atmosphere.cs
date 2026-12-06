@@ -29,6 +29,8 @@ internal sealed class Atmosphere : IDisposable
     private double _seconds;
     private int _limit, _sampleLimit = MaximumSamples;
     private float _moteScale = 1f, _mistScale = 1f, _fogScale = 1f;
+    // Reference view size for the zoom-independent fog/mist density.
+    private const float ReferenceTiles = 1000f;
     // PORT DEVIATION (GUO): each family has its own budget and emit scale.
     // A single shared budget meant a dense mote setting starved the mist and
     // fog, so their sliders appeared to fight each other.
@@ -121,8 +123,14 @@ internal sealed class Atmosphere : IDisposable
         // have driven the fog scale to zero as soon as motes were dense. Each
         // family spreads the same budget over the screen on its own.
         _moteScale = Quantise(_limit, visibleTiles * (_moteDensity / 800f));
-        _mistScale = Quantise(_limit, visibleTiles * (_mistDensity / 800f));
-        _fogScale = Quantise(_limit, visibleTiles * (_fogDensity / 800f));
+        // PORT DEVIATION (GUO): fog and mist are a screen effect, not a world
+        // one. Quantising against visibleTiles made the total particle count
+        // proportional to the tile count, so the same settings produced a thick
+        // blanket zoomed out and almost nothing zoomed in. Scale against a
+        // reference view instead: fewer visible tiles means more per tile, so
+        // the count on screen stays the same at any zoom.
+        _mistScale = MistScale(visibleTiles);
+        _fogScale = MistScale(visibleTiles);
         _sampleLimit = Math.Max(MaximumSamples, visibleTiles * 3);
         Samples = 0;
         _emittedMote = _emittedMist = _emittedFog = 0;
@@ -131,6 +139,10 @@ internal sealed class Atmosphere : IDisposable
     // PORT DEVIATION (GUO): 1/256 steps instead of 1/32. At 100x density the
     // budget scale is small, and the old floor(scale*32)/32 rounded it to zero,
     // which made the densest setting emit nothing at all.
+    /// <summary>Per-tile chance that keeps the on-screen fog/mist count steady as the view zooms.</summary>
+    private float MistScale(int visibleTiles)
+        => Math.Clamp(ReferenceTiles / Math.Max(1f, visibleTiles), 0.25f, 8f);
+
     private static float Quantise(int limit, float expected)
     {
         if (limit <= 0) return 0f;

@@ -38,6 +38,8 @@ internal partial class GameScene
     }
 
     /// <summary>True when the layer ran this frame, so the counts are this frame's.</summary>
+    private static string _lastAtmosphereKey = string.Empty;
+
     private bool DrawAtmosphereCore(UltimaBatcher2D batcher)
     {
         var profile = ProfileManager.CurrentProfile;
@@ -67,6 +69,20 @@ internal partial class GameScene
         int visibleTiles = System.Math.Max(64, (int)(tilesAcross * tilesDown * 0.55f));
         _atmosphere.Begin(profile, Time.Ticks / 1000.0,
             new Godot.Color(ambient.R, ambient.G, ambient.B), visibleTiles);
+        // PORT DEVIATION (GUO): the atmosphere density is derived from the
+        // camera zoom through visibleTiles, so a change of zoom can change how
+        // much fog is emitted. Log the inputs once per change.
+        {
+            string key = $"{zoom:0.00}|{visibleTiles}|{profile.AtmoMoteDensity}|{profile.AtmoFogDensity}";
+            if (key != _lastAtmosphereKey)
+            {
+                _lastAtmosphereKey = key;
+                GUO.Utility.Logging.Log.Info(
+                    $"[atmo] zoom={zoom:0.00} tiles={tilesAcross:0.0}x{tilesDown:0.0} " +
+                    $"visible={visibleTiles} mote={profile.AtmoMoteDensity} mist={profile.AtmoGroundMistDensity} " +
+                    $"fog={profile.AtmoFogDensity} layers={profile.AtmoFogLayers} cap={profile.AtmoParticleCap}");
+            }
+        }
 
         ref var statics = ref Client.Game.UO.FileManager.TileData.StaticData;
         // PORT DEVIATION (GUO): perf. Everything the tile loop below reads that
