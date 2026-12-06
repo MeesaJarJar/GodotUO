@@ -128,6 +128,8 @@ namespace GUO.Game.UI.Gumps
             {
                 case 1 when index < NormalValues.Length:
                     OrderedWorldDevice.NormalStrength = NormalValues[index];
+                    if (ProfileManager.CurrentProfile is { } normalProfile)
+                        normalProfile.SpeedModeNormalStrength = NormalValues[index];
                     GameActions.Print(World, $"Normal strength: {NormalValues[index]:0.##}.");
                     break;
                 case 2 when index < DisplacementValues.Length:

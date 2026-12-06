@@ -216,6 +216,13 @@ internal partial class GameScene
         _displacementProfileApplied = true;
         Profile profile = ProfileManager.CurrentProfile;
         if (profile == null) return;
+        // PORT DEVIATION (GUO): normal strength is a persisted setting now, not a
+        // lab-only session value; an explicit -normalstrength still wins.
+        if (!GUO.Renderer.DepthWorld.OrderedWorldDevice.NormalStrengthFromFlag)
+            GUO.Renderer.DepthWorld.OrderedWorldDevice.NormalStrength =
+                Math.Clamp(profile.SpeedModeNormalStrength,
+                    GUO.Renderer.DepthWorld.OrderedWorldDevice.MinNormalStrength,
+                    GUO.Renderer.DepthWorld.OrderedWorldDevice.MaxNormalStrength);
         if (GUO.Renderer.DepthWorld.OrderedWorldDevice.DisplacementScale <= 0f)
             GUO.Renderer.DepthWorld.OrderedWorldDevice.DisplacementScale = profile.SpeedModeDisplacement;
         if (GUO.Renderer.DepthWorld.OrderedWorldDevice.ParallaxDepth <= 0f)

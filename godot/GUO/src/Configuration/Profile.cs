@@ -609,6 +609,17 @@ namespace GUO.Configuration
                 ? Math.Clamp(value, 0f, 2f)
                 : 0f;
         }
+        // PORT DEVIATION (GUO): per-pixel normal strength on statics. It was a
+        // session-only value set by the lighting lab or -normalstrength, so a
+        // tuned look was lost on every restart. 3 is the baked slope.
+        private float _speedModeNormalStrength = 3f;
+        public float SpeedModeNormalStrength
+        {
+            get => _speedModeNormalStrength;
+            set => _speedModeNormalStrength = float.IsFinite(value)
+                ? Math.Clamp(value, 0f, 32f)
+                : 3f;
+        }
         private float _speedModeParallax;
         public float SpeedModeParallax
         {

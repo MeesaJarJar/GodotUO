@@ -49,6 +49,9 @@ internal sealed partial class OrderedWorldDevice
     internal const float MinNormalStrength = 0f;
     internal const float MaxNormalStrength = 32f;
     internal static float NormalStrength = DefaultNormalStrength;
+    // PORT DEVIATION (GUO): true when -normalstrength set it for this session,
+    // so the persisted profile value does not overwrite an explicit flag.
+    internal static bool NormalStrengthFromFlag;
     // PORT DEVIATION (GUO): change-only proof the push carries the value.
     private static string _lastLightNormalKey;
 

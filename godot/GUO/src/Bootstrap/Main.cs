@@ -2221,6 +2221,7 @@ public partial class Main : Node
                                 Math.Clamp(strength,
                                     GUO.Renderer.DepthWorld.OrderedWorldDevice.MinNormalStrength,
                                     GUO.Renderer.DepthWorld.OrderedWorldDevice.MaxNormalStrength);
+                            GUO.Renderer.DepthWorld.OrderedWorldDevice.NormalStrengthFromFlag = true;
                         }
 
                         break;
