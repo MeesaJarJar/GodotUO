@@ -181,7 +181,7 @@ public partial class McpHost : Node
     private static object[] Catalog() => new[]
     {
         Tool("guo_ui", "Inspect visible classic gumps and Godot controls; editable field values are omitted. Bounds are viewport pixels. Up to 2000 controls.", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"),
-        Tool("guo_input", "Send one event through GUO's real input queue. Use motion, wait, button down, wait, button up for clicks/drags. button: Left/Right/Middle/WheelUp/WheelDown. key: Godot key name, e.g. Enter or Escape. text inserts Unicode into the focused field. Event completes after two frames. No OS pointer movement.", "{\"type\":\"object\",\"properties\":{\"kind\":{\"enum\":[\"motion\",\"button\",\"key\",\"text\"]},\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},\"button\":{\"type\":\"string\"},\"key\":{\"type\":\"string\"},\"pressed\":{\"type\":\"boolean\"},\"text\":{\"type\":\"string\",\"maxLength\":1024},\"shift\":{\"type\":\"boolean\"},\"ctrl\":{\"type\":\"boolean\"},\"alt\":{\"type\":\"boolean\"}},\"required\":[\"kind\"],\"additionalProperties\":false}"),
+        Tool("guo_input", "Send one event through GUO's real input queue. Use motion, wait, button down, wait, button up for clicks/drags, or click for a one-shot press and release. button: Left/Right/Middle/WheelUp/WheelDown. key: Godot key name, e.g. Enter or Escape. text inserts Unicode into the focused field. Event completes after two frames. No OS pointer movement.", "{\"type\":\"object\",\"properties\":{\"kind\":{\"enum\":[\"motion\",\"button\",\"click\",\"key\",\"text\"]},\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},\"button\":{\"type\":\"string\"},\"clicks\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":2},\"key\":{\"type\":\"string\"},\"pressed\":{\"type\":\"boolean\"},\"text\":{\"type\":\"string\",\"maxLength\":1024},\"shift\":{\"type\":\"boolean\"},\"ctrl\":{\"type\":\"boolean\"},\"alt\":{\"type\":\"boolean\"}},\"required\":[\"kind\"],\"additionalProperties\":false}"),
         Tool("guo_wait", "Wait 1..600 process frames before observing asynchronous UI/server changes.", "{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":600}},\"required\":[\"frames\"],\"additionalProperties\":false}"),
         Tool("guo_state", "Cheap state for scripted runs: process frame index, scene, viewport size and, once in the world, the player's map index and tile position.", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"),
         Tool("guo_quit", "Quit the client cleanly after two frames, so a MovieWriter recording is finalised. The connection closes.", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"),
@@ -297,6 +297,31 @@ public partial class McpHost : Node
             var at = new Vector2(a.GetProperty("x").GetInt32(), a.GetProperty("y").GetInt32());
             if (!GetViewport().GetVisibleRect().HasPoint(at)) throw new ArgumentOutOfRangeException();
             _pointer = at;
+            if (kind == "click")
+            {
+                // PORT DEVIATION (GUO): the shared tool contract grew a one-shot
+                // click (pointer down then up at the same point); the automation
+                // catalogue in tools/cuo_automation is the parity reference.
+                MouseButton clickButton = MouseButton.Left;
+                if (a.TryGetProperty("button", out var clickJson) && clickJson.ValueKind == JsonValueKind.String
+                    && (!Enum.TryParse(clickJson.GetString(), true, out clickButton) || clickButton < MouseButton.Left || clickButton > MouseButton.WheelDown))
+                    throw new ArgumentException();
+                int clicks = a.TryGetProperty("clicks", out var clicksJson) ? Math.Clamp(clicksJson.GetInt32(), 1, 2) : 1;
+                for (int c = 0; c < clicks; c++)
+                {
+                    foreach (bool pressed in new[] { true, false })
+                    {
+                        using var click = new InputEventMouseButton
+                        {
+                            Position = at, GlobalPosition = at, ButtonIndex = clickButton, Pressed = pressed,
+                            DoubleClick = clicks == 2 && c == 1 && pressed, Factor = 1,
+                        };
+                        if (pressed) _buttons.Add(clickButton); else _buttons.Remove(clickButton);
+                        Godot.Input.ParseInputEvent(click);
+                    }
+                }
+                return Text("Click dispatched; inspect UI to verify the effect.");
+            }
             if (kind == "motion") ev = new InputEventMouseMotion { Position = at, GlobalPosition = at, ButtonMask = Godot.Input.GetMouseButtonMask() };
             else if (kind == "button")
             {
