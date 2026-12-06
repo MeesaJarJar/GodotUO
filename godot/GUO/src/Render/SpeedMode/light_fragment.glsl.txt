@@ -229,18 +229,18 @@ void main() {
     // has no back, so the field sample below always reads the air on that side.
     // A source on the other side of the face plane used to paint the wall too,
     // which reads as light leaking through the wall onto the outside of a house.
-    // A face whose plane the light is behind gets ambient only, unless the light
-    // is high enough to shine over the wall top.
+    // A face whose plane the light is behind gets ambient only. The light
+    // fragment has no tiledata height (surface_data is a surface-pass input),
+    // so a source more than 10 Z above the face's base is treated as shining
+    // over the wall and still lights it.
     bool faceBehind=false;
     if(kind==2) {
         world.y+=0.5;
-        float wallTop=surface.z+float(int((surface_data>>20u)&255u));
-        faceBehind = pc.world_radius.y < world.y-0.55 && pc.world_radius.z < wallTop;
+        faceBehind = pc.world_radius.y < world.y-0.55 && pc.world_radius.z < surface.z+10.0;
     }
     else if(kind==3) {
         world.x+=0.5;
-        float wallTop=surface.z+float(int((surface_data>>20u)&255u));
-        faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.z < wallTop;
+        faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.z < surface.z+10.0;
     }
     else if(kind==7) { world.x+=0.35; world.y+=0.35; }
     vec2 sample_uv=(world-pc.reach_bounds.xy)/pc.reach_bounds.zw;
