@@ -77,7 +77,12 @@ float lamp_shadow(vec3 relative_position,vec2 normal_xy,bool vertical) {
         // shadow map's polygon edge reads as a soft shadow instead of a stair.
         float pen=max(0.001,pc.unused.y*0.1*(1.0+0.12*d));
         float blocked=smoothstep(blocker.x+0.2,blocker.x+0.2+pen,d);
-        blocked*=1.0-smoothstep(blocker.y,blocker.y+0.5,receiver_z);
+        // PORT DEVIATION (GUO): a receiver has to be clearly above the wall top
+        // to see over it. The old 0.5-Z window flipped a whole floor tile from
+        // shadowed to lit when the tile's own Z differed by a fraction (UO floors
+        // jitter ~1 Z tile to tile), which is the checkerboard banding on a
+        // tower floor. Ramp over a wall's height instead.
+        blocked*=1.0-smoothstep(blocker.y+2.0,blocker.y+6.0,receiver_z);
         // PORT DEVIATION (GUO): a wall is opaque to a lamp. The old 0.75 factor
         // left a quarter of the light on the far side of every wall, which is
         // what glowed on the ground outside a lit room at its base. Ambient is
