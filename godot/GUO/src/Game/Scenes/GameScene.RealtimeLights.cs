@@ -820,6 +820,23 @@ namespace GUO.Game.Scenes
                 {
                     int tx = chunk.X * 8 + x, ty = chunk.Y * 8 + y;
                     sbyte groundZ = 0;
+                    // PORT DEVIATION (GUO): a window is an opening. The wall
+                    // pieces around it would otherwise block the light line, so
+                    // a candle outside could not light the interior. Treat a
+                    // window tile as see-through for the reach grid.
+                    bool windowTile = false;
+                    for (GameObject probe = chunk.Tiles[x, y]; probe != null; probe = probe.TNext)
+                    {
+                        if (probe is Static or Multi && probe.Graphic < statics.Length)
+                        {
+                            ref StaticTiles pd = ref statics[probe.Graphic];
+                            if (pd.IsDoor || LightOpenings.IsLightWindow(pd.IsWindow, pd.Name))
+                            {
+                                windowTile = true;
+                                break;
+                            }
+                        }
+                    }
                     for (GameObject obj = chunk.Tiles[x, y]; obj != null; obj = obj.TNext)
                     {
                         switch (obj)
@@ -842,12 +859,7 @@ namespace GUO.Game.Scenes
                                     // and shades what is under it, as a roof does.
                                     _rtField.SetRoof(tx, ty, obj.Z, roofFlag: false);
                                 }
-                                // PORT DEVIATION (GUO): a window tile is no longer a hole in the
-                                // reach grid. The whole 1x1xheight column used to be transparent,
-                                // so a lamp outside lit the interior as a full-height sheet. The
-                                // wall now blocks like any wall; the opening's light comes from
-                                // the projected window patch and rays, which are aperture-shaped.
-                                if (RealtimeLightField.Blocks(data.IsWall, data.IsImpassable, data.IsDoor,
+                                if (!windowTile && RealtimeLightField.Blocks(data.IsWall, data.IsImpassable, data.IsDoor,
                                         LightOpenings.IsLightWindow(data.IsWindow, data.Name), data.Height))
                                 {
                                     // A wall stands on a line of its tile, read from
