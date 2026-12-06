@@ -21,7 +21,8 @@ layout(set=2,binding=6,std430) readonly buffer PhysicalLamp {
 layout(push_constant,std430) uniform Light {
     vec4 rect; vec4 world_radius; vec4 colour_energy; vec4 reach_bounds;
     vec4 screen_mode; vec4 origin_curve; vec4 ambient_roof; vec4 unused;
-    // PORT DEVIATION (GUO): x = displacement fringe margin in pixels.
+    // PORT DEVIATION (GUO): x = displacement fringe margin in pixels,
+    // yz = the camera in field tile space, w = 1 when yz is valid.
     vec4 displacement;
 } pc;
 layout(location=0) out vec4 light;
@@ -229,18 +230,27 @@ void main() {
     // has no back, so the field sample below always reads the air on that side.
     // A source on the other side of the face plane used to paint the wall too,
     // which reads as light leaking through the wall onto the outside of a house.
-    // A face whose plane the light is behind gets ambient only. The light
-    // fragment has no tiledata height (surface_data is a surface-pass input),
-    // so a source more than 10 Z above the face's base is treated as shining
-    // over the wall and still lights it.
+    // A face whose plane the light is behind gets ambient only. world_radius.z
+    // carries the renderer's +10 screen-space lift for lights, so subtract it
+    // before comparing against the face's base (a lamp below the wall top has
+    // not cleared it).
     bool faceBehind=false;
+    // PORT DEVIATION (GUO): the viewer's side of the same plane. The sprite has
+    // only the one face it depicts and keeps drawing it from behind, so a
+    // candle the player carries inside a house painted the outer wall they were
+    // looking at. A face viewed from behind now takes ambient only.
+    vec2 camera=pc.displacement.yz;
+    bool cameraValid=pc.displacement.w>0.5;
+    bool cameraBehind=false;
     if(kind==2) {
         world.y+=0.5;
-        faceBehind = pc.world_radius.y < world.y-0.55 && pc.world_radius.z < surface.z+10.0;
+        faceBehind = pc.world_radius.y < world.y-0.55 && pc.world_radius.z-10.0 < surface.z+12.0;
+        cameraBehind = camera.y < world.y-0.55;
     }
     else if(kind==3) {
         world.x+=0.5;
-        faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.z < surface.z+10.0;
+        faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.z-10.0 < surface.z+12.0;
+        cameraBehind = camera.x < world.x-0.55;
     }
     else if(kind==4) {
         // PORT DEVIATION (GUO): house and multi walls are upright cards, not
@@ -249,9 +259,14 @@ void main() {
         // A card is drawn for the iso camera, so its air is the +X/+Y quadrant.
         world.x+=0.5; world.y+=0.5;
         faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.y < world.y-0.55
-                  && pc.world_radius.z < surface.z+10.0;
+                  && pc.world_radius.z-10.0 < surface.z+12.0;
     }
-    else if(kind==7) { world.x+=0.35; world.y+=0.35; }
+    else if(kind==7) {
+        world.x+=0.35; world.y+=0.35;
+        faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.y < world.y-0.55
+                  && pc.world_radius.z < surface.z+10.0;
+        cameraBehind = camera.x < world.x-0.55 && camera.y < world.y-0.55;
+    }
     vec2 sample_uv=(world-pc.reach_bounds.xy)/pc.reach_bounds.zw;
     int structural=structural_lamp_status(surface.xyz,packed,int(pc.screen_mode.z+0.5));
     bool verticalFace=kind==2 || kind==3 || kind==4 || kind==7;
@@ -404,6 +419,13 @@ void main() {
     // exemption into a fixed hard disc (the Brit Bank circle). It still
     // certifies visibility below; the polar map draws the real shadow.
     if(pc.screen_mode.w>0.5 && kind==1) shadow=min(shadow,1.0-clamp(texelFetch(mobile_mask,ivec2(gl_FragCoord.xy),0).r,0.0,1.0));
+    // PORT DEVIATION (GUO): the camera-side rule is the last word. The overrides
+    // above re-enable light for roofs and receivers above the lamp, and they
+    // undid this test for the ground-floor wall faces that were leaking. What
+    // you see there is the back of a sprite that only has one face, so it is
+    // never lit by a lamp in front of the plane it depicts. Ambient (the
+    // ambient pass returns before this point) still reaches it.
+    if(cameraValid && cameraBehind) visibility=0.0;
     float lit=pc.colour_energy.w*falloff*visibility*shadow;
     // PORT DEVIATION (GUO): the radial lamp starburst that used to live here is
     // gone. It was a fixed 12-spoke decal stamped in each light's quad: the same

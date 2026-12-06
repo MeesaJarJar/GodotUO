@@ -226,6 +226,10 @@ internal sealed partial class OrderedWorldDevice
             frame.TargetSize=Size;
             frame.ReceiverSurface=_surfaceColor;
             frame.RenderInputs?.Invoke(_rd,frame);
+            // PORT DEVIATION (GUO): the camera in the field's tile space, packed
+            // into the spare Displacement.yz (w flags it valid). The light pass
+            // uses it to tell a wall's depicted face from the back of the sprite.
+            var cameraLocal=frame.CameraTile-new Vector2(frame.Origin.X,frame.Origin.Y);
             Rid ambientShadows=BindShadowInputsRT(frame);
             if(_speedReachGpu.Count>512) ClearReachGpuRT();
             // Resolve/update all resources before opening the draw list.
@@ -263,7 +267,8 @@ internal sealed partial class OrderedWorldDevice
                         OriginCurve=new Vector4(0,0,0,SkyLightTerms.QuantizedSunBudget(frame.SunShadowStrength)),
                         AmbientRoof=new Vector4(frame.Ambient.X,frame.Ambient.Y,frame.Ambient.Z,frame.RoofShare),
                         Unused=new Vector4(-1,frame.ShadowSoftnessTenths,ambientOcclusion ? 1 : 0,frame.SunMask.IsValid ? 1 : 0),
-                        Displacement=new Vector4(_displacementActive ? 12f*EffectiveDisplacement() : 0f,0,0,0) };
+                        Displacement=new Vector4(_displacementActive ? 12f*EffectiveDisplacement() : 0f,
+                            cameraLocal.X,cameraLocal.Y,1f) };
 #if DEBUG
                     push[0].ScreenMode.W=frame.AmbientProbeTerm;
 #endif
@@ -285,7 +290,8 @@ internal sealed partial class OrderedWorldDevice
                             Unused=new Vector4(light.ShadowRow,frame.ShadowSoftnessTenths,frame.LampShadowAtlas.IsValid ? 1 : 0,
                                 Math.Clamp(GUO.Configuration.ProfileManager.CurrentProfile?.LightShafts ?? 0,0,100)*0.01f),
                             AmbientRoof=new Vector4(frame.Specular,Math.Clamp(frame.Gloss,1f,100f),frame.FloorNormalRelief,ambientOcclusion ? 1 : 0),
-                            Displacement=new Vector4(_displacementActive ? 12f*EffectiveDisplacement() : 0f,0,0,0) };
+                            Displacement=new Vector4(_displacementActive ? 12f*EffectiveDisplacement() : 0f,
+                                cameraLocal.X,cameraLocal.Y,1f) };
                         _rd.DrawListBindUniformSet(list,sets[i],1);
                         _rd.DrawListBindUniformSet(list,shadows[i],2);
                         _rd.DrawListSetPushConstant(list,MemoryMarshal.AsBytes(push),144);
