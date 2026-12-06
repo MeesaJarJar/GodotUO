@@ -78,7 +78,12 @@ void main() {
         // It contains no evidence about an unrelated elevated floor or roof.
         if ((packed & 15) != 1 || (packed & 128) != 0 || abs(receiver.z - receiver_plane.x) > 0.5) discard;
     }
-    float alpha = opacity_t_solid.z > 0.5 ? 1.0 : texture(art, uv).a;
+    // PORT DEVIATION (GUO): binary alpha for occlusion. The art's anti-aliased
+    // and feathered edge pixels are partially transparent, and a proportional
+    // mask let exactly that fraction of light through every wall edge -- the
+    // hairline seams that leaked around the tops and sides of statics. A wall
+    // pixel either blocks or does not.
+    float alpha = opacity_t_solid.z > 0.5 ? 1.0 : (texture(art, uv).a >= 0.5 ? 1.0 : 0.0);
     float value = alpha * opacity_t_solid.x;
     if (pc.draw.y == 0u) {
         value *= clamp(1.0 - 0.65 * opacity_t_solid.y, 0.2, 1.0);
