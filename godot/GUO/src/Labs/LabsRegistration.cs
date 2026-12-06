@@ -27,6 +27,8 @@ internal static partial class LabsRegistration
     // Its implementation calls each feature's registration in one place.
     static partial void RegisterFeatures(Context context);
     static partial void RegisterWeather(Context context);
+    static partial void RegisterPaging(Context context);
+    static partial void RegisterMobileDebug(Context context);
     static partial void RegisterTerrainVariants(Context context);
     static partial void RegisterProceduralTerrain(Context context);
 

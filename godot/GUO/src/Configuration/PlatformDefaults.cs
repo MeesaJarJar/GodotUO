@@ -290,6 +290,13 @@ namespace GUO.Configuration
 
             profile.ProfileVersion = CurrentVersion;
 
+            // PORT DEVIATION (GUO): the rejected all-100 "uo" water look is a
+            // profile migration, so it runs here with the versioned defaults.
+            // Doing it only on deserialize meant a migrated profile's flag
+            // flipped on load, so save/load/save was not byte-identical (the
+            // profile migration contract) and CI caught it.
+            profile.MigrateRejectedWaterLook(false);
+
             GD.Print(
                 $"[GUO] profile defaults: {(isNew ? "new" : "migrated")} {Platform.ToString().ToLowerInvariant()} profile v{from}->v{CurrentVersion}, "
                 + (applied.Count == 0 ? "no fields changed" : $"set {string.Join(", ", applied)}")
