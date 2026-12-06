@@ -85,6 +85,15 @@ namespace GUO.Configuration
         // PORT DEVIATION (GUO): a very subtle omni light that follows the
         // pointer, so the world visibly reacts to where the mouse is.
         public bool CursorLight { get; set; } = true;
+        // PORT DEVIATION (GUO): how far above the ground the pointer light sits,
+        // in UO Z units. The pool is cast from this height, so raising it widens
+        // the lit floor and lets the light spill further down a wall.
+        private int _cursorLightHeight;
+        public int CursorLightHeight
+        {
+            get => _cursorLightHeight;
+            set => _cursorLightHeight = Math.Clamp(value, 0, 64);
+        }
         // PORT DEVIATION (GUO): gump art gets a luminance-derived relief lit by
         // that pointer light. 0 keeps the old flat gumps exactly.
         private int _gumpRelief = 60;

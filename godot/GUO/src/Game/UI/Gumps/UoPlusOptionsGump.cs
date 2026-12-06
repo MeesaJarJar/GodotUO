@@ -38,6 +38,7 @@ internal sealed class UoPlusOptionsGump : Gump
     private Checkbox _speedSunShadows,_speedWindowLight;
     // PORT DEVIATION (GUO): normal-facing and ambient occlusion (speed mode).
     private Checkbox _speedNormalMaps,_speedAo,_cursorLight;
+    private HSliderBar _cursorLightHeight;
     private Checkbox _sunAngleOverride;
     private HSliderBar _sunAzimuth,_sunAltitude,_lightShafts;    private HSliderBar _speedShadowSoftness;
     private HSliderBar _speedSpecular,_speedGloss,_speedFloorNormals,_speedArtBump,_canvasArtNormals,_gumpRelief;
@@ -368,6 +369,11 @@ internal sealed class UoPlusOptionsGump : Gump
         _cursorLight=new Checkbox(0xD2,0xD3,"Cursor light",1,0xFFFF)
             { X=4,Y=y,IsChecked=_profile.CursorLight };
         area.Add(_cursorLight); y+=30;
+        // PORT DEVIATION (GUO): how high the pointer light sits above the ground.
+        area.Add(new Label("Cursor light height (Z)", true, 0xFFFF, font: 1) { X = 4, Y = y });
+        _cursorLightHeight = new HSliderBar(4, y + 22, Width - 110, 0, 64,
+            System.Math.Clamp(_profile.CursorLightHeight, 0, 64), HSliderBarStyle.MetalWidgetRecessedBar, true, 1, 0xFFFF);
+        area.Add(_cursorLightHeight); y += 54;
         // PORT DEVIATION (GUO): gump art relief, lit by the cursor light.
         area.Add(new Label("Gump relief (%)", true, 0xFFFF, font: 1) { X = 4, Y = y });
         _gumpRelief = new HSliderBar(4, y + 22, Width - 110, 0, 100,
@@ -460,6 +466,7 @@ internal sealed class UoPlusOptionsGump : Gump
             if(_speedNormalMaps!=null) _speedNormalMaps.IsEnabled=enabled;
             if(_speedAo!=null) _speedAo.IsEnabled=enabled;
             if(_cursorLight!=null) _cursorLight.IsEnabled=enabled;
+        if(_cursorLightHeight!=null) _cursorLightHeight.IsEnabled=enabled;
             if(_gumpRelief!=null) _gumpRelief.IsEnabled=enabled;
             if(_speedSpecular!=null) _speedSpecular.IsEnabled=enabled;
             if(_speedGloss!=null) _speedGloss.IsEnabled=enabled;
@@ -635,6 +642,7 @@ internal sealed class UoPlusOptionsGump : Gump
             _profile.SpeedModeNormalMaps=_speedNormalMaps.IsChecked;
             _profile.SpeedModeAmbientOcclusion=_speedAo.IsChecked;
             _profile.CursorLight=_cursorLight.IsChecked;
+        _profile.CursorLightHeight=(int)_cursorLightHeight.Value;
             _profile.GumpRelief=_gumpRelief.Value;
             _profile.SpeedModeSpecular=_speedSpecular.Value;
             _profile.SpeedModeGloss=_speedGloss.Value;

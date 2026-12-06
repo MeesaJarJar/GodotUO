@@ -983,9 +983,10 @@ namespace GUO.Game.Scenes
                 && _rtCursorHold.Target is GameObject hovered
                 && !ReferenceEquals(hovered, _world.Player))
             {
-                RealtimeLightEffects.SetCursor(px, py, 0, 3,
+                int cursorZ = Math.Clamp(profile.CursorLightHeight, 0, 64);
+                RealtimeLightEffects.SetCursor(px, py, cursorZ, 3,
                     new Color(1f, 0.94f, 0.82f), LightCurve.E, 0.9f);
-                LightFrameTrace.CursorSource(true, px, py, 0, 3, 0.9f);
+                LightFrameTrace.CursorSource(true, px, py, cursorZ, 3, 0.9f);
             }
             else
             {
