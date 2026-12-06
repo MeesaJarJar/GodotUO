@@ -80,6 +80,9 @@ void main() {
 
     // Fully clear air is sky, not a shaft: raising to a power keeps the rays
     // that pass an occluder and drops the uniform lift.
-    float shaft = pow(clamp(lit / total, 0.0, 1.0), 2.0);
+    float mean = clamp(lit / total, 0.0, 1.0);
+    // A ray that never met an occluder is open sky, not a shaft: drop it, or
+    // the whole screen gets a flat lift instead of light through gaps.
+    float shaft = mean >= 0.995 ? 0.0 : pow(mean, 2.0);
     out_colour = vec4(pc.colour.rgb * (shaft * strength), 0.0);
 }

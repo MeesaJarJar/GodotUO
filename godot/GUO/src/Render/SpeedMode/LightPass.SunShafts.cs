@@ -126,7 +126,7 @@ internal sealed partial class OrderedWorldDevice
             Direction = new Vector4(dir.X, dir.Y, dir.Z, 0),
             // 40 steps of half a tile: 20 tiles of air, enough to cross a street
             // and reach past a roof without marching the whole map.
-            Params = new Vector4(shafts * 0.9f * Math.Clamp(frame.SunShadowStrength, 0f, 1f), 0.9f, 40f, 0.5f),
+            Params = new Vector4(shafts * 0.22f * Math.Clamp(frame.SunShadowStrength, 0f, 1f), 0.9f, 40f, 0.5f),
             Colour = new Vector4(frame.SunColour.X, frame.SunColour.Y, frame.SunColour.Z, 1f),
         };
         _rd.DrawListBindRenderPipeline(list, _shaftsPipeline);
