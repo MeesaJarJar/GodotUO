@@ -21,8 +21,13 @@ internal static class ArtNormals
     private static string _last = string.Empty;
 
     /// <summary>0..1 strength; 0 leaves the sprite shader exactly as upstream's.</summary>
+    // The option is a 0-100 percentage, but the useful range is the bottom of
+    // it: 25 % of the shader's full slope was already far too strong, so a
+    // full slider is scaled to a twelfth of that. 100 is the strongest the
+    // canvas path should ever go; 25-40 is the natural look.
+    private const float SliderScale = 0.12f;
     internal static float Relief(Profile profile)
-        => profile == null ? 0f : Math.Clamp(profile.CanvasArtNormals, 0, 100) * 0.01f;
+        => profile == null ? 0f : Math.Clamp(profile.CanvasArtNormals, 0, 100) * 0.01f * SliderScale;
 
     /// <summary>
     /// The sun in the canvas normal's axes. Screen x runs along world (x - y)

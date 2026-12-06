@@ -24,7 +24,7 @@ namespace GUO.Game.UI.Gumps
         private static readonly int[] FloorValues = { 0, 20, 50, 80 };
         private static readonly int[] ArtValues = { 0, 20, 40, 60 };
         private static readonly float[] ParallaxValues = { 0f, 0.2f, 0.5f };
-        private static readonly int[] CanvasValues = { 0, 25, 50, 75, 100 };
+        private static readonly int[] CanvasValues = { 0, 10, 20, 35, 50 };
         private static readonly int[] TimeValues = { 6, 9, 12, 15, 18, 21, 0 };
         private static readonly string[] TimeLabels = { "06:00", "09:00", "12:00", "15:00", "18:00", "21:00", "00:00" };
 
