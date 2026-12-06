@@ -185,6 +185,7 @@ public partial class McpHost : Node
         Tool("guo_wait", "Wait 1..600 process frames before observing asynchronous UI/server changes.", "{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":600}},\"required\":[\"frames\"],\"additionalProperties\":false}"),
         Tool("guo_state", "Cheap state for scripted runs: process frame index, scene, viewport size and, once in the world, the player's map index and tile position.", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"),
         Tool("guo_quit", "Quit the client cleanly after two frames, so a MovieWriter recording is finalised. The connection closes.", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"),
+        Tool("guo_net_drop", "Test a dropped connection: close the sending side of the game connection so the shard closes its side and the client meets the end of the stream on its own read path.", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"),
         Tool("guo_screenshot", "Return the current viewport as a PNG. Requires a headed renderer; --headless cannot capture pixels.", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"),
         Tool("guo_overlay", "Human-driver overlay: text (caption) with step (its label), control {x,y,width,height,label} (an outline in viewport pixels), clear, hide (draw nothing). Returns {skip, abort}: Space and Esc pressed since the last call. No arguments only reads them.", "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\",\"maxLength\":300},\"step\":{\"type\":\"string\",\"maxLength\":20},\"control\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"},\"width\":{\"type\":\"number\"},\"height\":{\"type\":\"number\"},\"label\":{\"type\":\"string\",\"maxLength\":40}},\"required\":[\"x\",\"y\",\"width\",\"height\"],\"additionalProperties\":false},\"clear\":{\"type\":\"boolean\"},\"hide\":{\"type\":\"boolean\"}},\"additionalProperties\":false}")
     };
@@ -211,6 +212,7 @@ public partial class McpHost : Node
                 "guo_input" => Input(a, out frames),
                 "guo_wait" => Wait(a, out frames),
                 "guo_quit" => Quit(out frames),
+                "guo_net_drop" => NetDrop(),
                 "guo_state" => Text(JsonSerializer.Serialize(State())),
                 "guo_screenshot" => Screenshot(),
                 "guo_overlay" => Overlay(a),
@@ -252,6 +254,23 @@ public partial class McpHost : Node
         }
         var keys = _overlay.TakeKeys();
         return Text(JsonSerializer.Serialize(new { skip = keys.Skip, abort = keys.Abort }));
+    }
+
+    private static object NetDrop()
+    {
+        try
+        {
+            var net = GUO.Network.NetClient.Socket;
+            if (net == null || !net.IsConnected) return Text("No game connection to drop.", true);
+            // PORT DEVIATION (GUO): close from the client side; the shard closes its
+            // own side and the read path reports the disconnect as it would in play.
+            net.Disconnect();
+            return Text("Connection dropped; the client notices on its own read path.");
+        }
+        catch (Exception e)
+        {
+            return Text($"Net drop failed: {e.Message}", true);
+        }
     }
 
     private object Quit(out int frames)
