@@ -242,6 +242,15 @@ void main() {
         world.x+=0.5;
         faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.z < surface.z+10.0;
     }
+    else if(kind==4) {
+        // PORT DEVIATION (GUO): house and multi walls are upright cards, not
+        // tiledata wall faces, so they used to sample their own tile with no
+        // offset -- a candle held on the far side painted the outside face.
+        // A card is drawn for the iso camera, so its air is the +X/+Y quadrant.
+        world.x+=0.5; world.y+=0.5;
+        faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.y < world.y-0.55
+                  && pc.world_radius.z < surface.z+10.0;
+    }
     else if(kind==7) { world.x+=0.35; world.y+=0.35; }
     vec2 sample_uv=(world-pc.reach_bounds.xy)/pc.reach_bounds.zw;
     int structural=structural_lamp_status(surface.xyz,packed,int(pc.screen_mode.z+0.5));
