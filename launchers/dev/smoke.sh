@@ -42,7 +42,7 @@ echo "[smoke] art-capacity offline Labs contract (synthetic; no live protocol)"
 "$UO_PYTHON" "$UO_TOOLS/art_capacity/run.py" test || FAIL=1
 
 echo "[smoke] network checks: packet length guard, server identity (tools/network_tests; no shard)"
-"$UO_PYTHON" -m pytest "$UO_TOOLS/network_tests" -q -p no:cacheprovider 2>/dev/null || dotnet run --project "$UO_ROOT/tools/network_tests/NetworkTests.csproj" --nologo || FAIL=1
+dotnet run --project "$UO_ROOT/tools/network_tests/NetworkTests.csproj" --nologo || FAIL=1
 
 echo "[smoke] world sort order: key sort equals the depth-then-sequence comparison (tools/render_sort_tests)"
 dotnet run --project "$UO_ROOT/tools/render_sort_tests/RenderSortTests.csproj" --nologo || FAIL=1
