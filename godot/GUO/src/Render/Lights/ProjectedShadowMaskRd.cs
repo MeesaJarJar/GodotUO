@@ -78,12 +78,22 @@ void main() {
         // It contains no evidence about an unrelated elevated floor or roof.
         if ((packed & 15) != 1 || (packed & 128) != 0 || abs(receiver.z - receiver_plane.x) > 0.5) discard;
     }
-    // PORT DEVIATION (GUO): binary alpha for occlusion. The art's anti-aliased
-    // and feathered edge pixels are partially transparent, and a proportional
-    // mask let exactly that fraction of light through every wall edge -- the
-    // hairline seams that leaked around the tops and sides of statics. A wall
-    // pixel either blocks or does not.
-    float alpha = opacity_t_solid.z > 0.5 ? 1.0 : (texture(art, uv).a >= 0.5 ? 1.0 : 0.0);
+    // PORT DEVIATION (GUO): binary alpha, dilated by three art texels. The rim
+    // of a static's art is anti-aliased/feathered, so a proportional mask passed
+    // that fraction of light and a bare 0.5 test still left a lit hairline where
+    // the quad's edge and the art's edge disagree. Growing the silhouette three
+    // texels closes the seam instead of separating it from the shadow.
+    float alpha;
+    if (opacity_t_solid.z > 0.5) {
+        alpha = 1.0;
+    } else {
+        vec2 grow = 3.0 / vec2(textureSize(art, 0));
+        float m = 0.0;
+        for (int i = -1; i <= 1; i++)
+            for (int j = -1; j <= 1; j++)
+                m = max(m, textureLod(art, uv + vec2(float(i), float(j)) * grow, 0.0).a);
+        alpha = m >= 0.5 ? 1.0 : 0.0;
+    }
     float value = alpha * opacity_t_solid.x;
     if (pc.draw.y == 0u) {
         value *= clamp(1.0 - 0.65 * opacity_t_solid.y, 0.2, 1.0);
