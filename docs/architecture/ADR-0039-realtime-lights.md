@@ -414,7 +414,7 @@ rebuild commits nothing".
 
 ## Amendment 2026-11-30 (2): named light trace and a sticky shadow selection
 
-A lamp flicker that survives the ±2.5% flicker term needs the frame itself to
+A lamp flicker that survives the Â±2.5% flicker term needs the frame itself to
 name its cause. The client now writes a durable `[lighttrace]` trace to
 `%APPDATA%/Godot/app_userdata/GUO/logs/godot.log` (on by default on desktop,
 `GUO_LIGHTS_TRACE=0` off). It logs only changes, plus a one-second summary:
@@ -529,7 +529,7 @@ The trace names the mechanism for the next run:
 `[lighttrace] cursor pick raw=..(id) accepted=..(id) won=.. frame=..` (raw
 alternating with a still accepted target is the rule working; the same `frame=`
 twice is a double call), and the one-second `ids=[ID@x,y ...]` where the
-pointer light's id is always `FFFFFFFE` — two alternating tiles with that id is
+pointer light's id is always `FFFFFFFE` â€” two alternating tiles with that id is
 one light moving, two different ids are two lamps and the churn is in the offer
 set instead.
 
