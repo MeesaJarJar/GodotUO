@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: BSD-2-Clause
 
 using GUO.Configuration;
 using GUO.Game.Data;
@@ -273,6 +273,9 @@ namespace GUO.Game.Managers
                 var topTargetY = height + centerY + 8 + 22 + offsetY;
 
                 ref readonly var newTargGumpInfo = ref Client.Game.UO.Gumps.GetGump(topGump);
+                // PORT DEVIATION (GUO): draw the SuperRes copy of the gump when one is
+                // ready, exactly as the mobile overview does; upstream always uses the
+                // native gump. Off (no SR) falls back to the native texture below.
                 Texture2D ntTex = newTargGumpInfo.Texture;
                 Rectangle ntUv = newTargGumpInfo.UV;
                 if (Client.Game.UO.Gumps.TryGetSr(topGump, out Texture2D ntSr, out Rectangle ntSrUv, out _, out _))
