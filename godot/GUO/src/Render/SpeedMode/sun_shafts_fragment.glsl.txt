@@ -47,20 +47,18 @@ void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     vec4 surface = texelFetch(surface_buffer, pixel, 0);
     int packed = int(surface.w + 0.5);
-    // Only a physical receiver inside the structural domain casts a march; a
-    // non-physical surface would read "visible" at every step and paint a flat
-    // wash instead of a shaft.
-    // The march needs the structural shadow map to cover this pixel's air. A
-    // surface outside the map would read "visible" at every step and paint a
-    // flat wash, so require the first step to be inside the domain instead of
-    // the physical bit (which land never carries here).
-    if (!in_domain(surface.xyz + dir * step_len)) { out_colour = vec4(0.0); return; }
 
     vec3 dir = pc.direction.xyz;
     int steps = int(pc.params.z + 0.5);
     float step_len = pc.params.w;
     float decay = pc.params.y;
     float strength = pc.params.x;
+
+    // The march needs the structural shadow map to cover this pixel's air. A
+    // surface outside the map would read "visible" at every step and paint a
+    // flat wash, so require the first step to be inside the domain instead of
+    // the physical bit (which land never carries here).
+    if (!in_domain(surface.xyz + dir * step_len)) { out_colour = vec4(0.0); return; }
 
     // Dither the start so the fixed step count does not band across a gradient.
     float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
