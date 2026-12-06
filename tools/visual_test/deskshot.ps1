@@ -1,4 +1,4 @@
-param([string]$Out = "C:\Users\meesa\AppData\Local\Temp\opencode\desktop_auto01.png")
+param([string]$Out = (Join-Path $env:TEMP "guo-deskshot.png"))
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds

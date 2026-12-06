@@ -121,7 +121,7 @@ if not defined UO_EDITOR_LIVE_PORT  set "UO_EDITOR_LIVE_PORT=2595"
 if not defined UO_EDITOR_NAME       set "UO_EDITOR_NAME=%USERNAME%"
 
 REM --- Shard to connect to ------------------------------------------------
-if not defined UO_SHARD_HOST        set "UO_SHARD_HOST=209.74.83.105"
+if not defined UO_SHARD_HOST        set "UO_SHARD_HOST=127.0.0.1"
 if not defined UO_SHARD_PORT        set "UO_SHARD_PORT=2593"
 
 REM --- Local dev shard (ModernUO) -----------------------------------------
