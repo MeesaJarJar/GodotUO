@@ -56,9 +56,10 @@ float lamp_shadow(vec3 relative_position,vec2 normal_xy,bool vertical) {
     if(!vertical && p.z>0.1) return 1.0;
     // PORT DEVIATION (GUO): the light's own local pool is exempt, so a carried
     // candle pressed against a wall does not go dark at the player's feet. It
-    // is deliberately small (one and a half tiles): the old two-tile disc was
-    // what made every nearby shadow start at a hard ring.
-    if(d<1.5) return 1.0;
+    // is deliberately small (half a tile): the polar map starts a shadow a
+    // little behind the wall line, so the feet stay lit without letting a light
+    // punch a hole through the wall it is pressed against.
+    if(d<0.5) return 1.0;
     float angle=(atan(p.y,p.x)/6.28318530718+0.5)*256.0-0.5;
     int lo=int(floor(angle)); float weight=fract(angle),result=0.0;
     for(int i=0;i<2;i++) {
@@ -77,7 +78,11 @@ float lamp_shadow(vec3 relative_position,vec2 normal_xy,bool vertical) {
         float pen=max(0.001,pc.unused.y*0.1*(1.0+0.12*d));
         float blocked=smoothstep(blocker.x+0.2,blocker.x+0.2+pen,d);
         blocked*=1.0-smoothstep(blocker.y,blocker.y+0.5,receiver_z);
-        result+=(1.0-0.75*blocked)*(i==0 ? 1.0-weight : weight);
+        // PORT DEVIATION (GUO): a wall is opaque to a lamp. The old 0.75 factor
+        // left a quarter of the light on the far side of every wall, which is
+        // what glowed on the ground outside a lit room at its base. Ambient is
+        // the shadow's minimum, not a share of the lamp.
+        result+=(1.0-blocked)*(i==0 ? 1.0-weight : weight);
     }
     return result;
 }
