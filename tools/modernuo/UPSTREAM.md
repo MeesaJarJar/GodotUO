@@ -58,6 +58,7 @@ is retired (as `0004-multi-tile-enumerator` was).
 | 0024 | ModernUO's ConPVP duels set up in Luna's Grand Arena in place of DFI's duel and CTF systems, `[DfiArenas` | **ours**, shard content | none |
 | 0025 | Pkcs advisory pin | **retired** with the move to `9782fd6aa` (.NET 11) | none |
 | 0026 | `GuoPhotoTour`: off unless `GUO_PHOTO_TOUR` names a manifest, moves listed characters through stops and writes stamps, for photographing clients nothing can be compiled into (`tools/ab_compare/tour.py`) | **ours**, dev tooling | none |
+| 0028 | GuoTts: shard-authoritative NPC voice -- the server synthesises a line once (ComfyUI), caches it and broadcasts the MP3 to clients that sent the 0xBF 0x71 hello | **ours**, shard content (ADR-0059) | none |
 | 0027 | Read UOP map chunks in index order instead of sorting by each chunk's first int32, which custom UOPs repeat | **upstreamed**, retired | merged as modernuo/ModernUO#2794 (`4d9e2b6af`), with the maintainer's block-read hardening on top |
 | issue | `MultiData.LoadUOP` and uncompressed entries | **upstream** (issue, no patch) | `upstream/issue-multidata-loaduop-uncompressed.md` |
 
@@ -94,6 +95,14 @@ address. Keep this narrow policy separate from public-shard ban policy.
 
 Retired when the pin moved to `9782fd6aa`: on .NET 11 the stack restores and builds with
 0 warnings without it.
+
+### 0028: shard-authoritative NPC voice (MUO patch)
+
+GUO patch: `patches/0028-overhead-speech-hook.patch`. **Verdict: ours.** A hook for
+GUO's own shard feature (ADR-0059): the shard synthesises an NPC line once, caches it
+and broadcasts the clip, so every client hears the same voice and a browser client
+needs no local model. ModernUO has no synthesised speech and no cache to publish.
+
 
 ### 0026: the dev photo tour (MUO patch)
 

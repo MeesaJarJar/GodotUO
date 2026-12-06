@@ -98611,6 +98611,45 @@ index 000000000..e69f30692
 +}
 MUO_EOF_0
 chmod 0644 $BASE/patches/0026-dev-photo-tour.patch
+install -d "$(dirname $BASE/patches/0028-overhead-speech-hook.patch)"
+cat > $BASE/patches/0028-overhead-speech-hook.patch <<'MUO_EOF_0'
+diff --git a/Projects/Server/Mobiles/Mobile.Messages.cs b/Projects/Server/Mobiles/Mobile.Messages.cs
+index 29331c5c6..e016d3dfe 100644
+--- a/Projects/Server/Mobiles/Mobile.Messages.cs
++++ b/Projects/Server/Mobiles/Mobile.Messages.cs
+@@ -115,15 +115,25 @@ public void Yell(int number, ReadOnlySpan<char> args = default) =>
+ 
+     // ---------- PublicOverheadMessage ----------
+ 
++    // GUO (ours): every overhead speech line a mobile emits (NPC and bot Say/Emote/Whisper/Yell).
++    // Player speech arrives through DoSpeech instead, so this fires for the shard's TTS broadcast
++    // only, which synthesises each line once and sends it to GUO clients in range. Game thread.
++    public static Action<Mobile, string, MessageType> OverheadSpeechSaid;
++
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+     public void PublicOverheadMessage(
+         MessageType type, int hue, bool ascii, ReadOnlySpan<char> text, bool noLineOfSight = true,
+         AccessLevel accessLevel = AccessLevel.Player
+-    ) => OutgoingMessagePackets.BroadcastMessage(
+-        m_Map, m_Location,
+-        Serial, Body, type, hue, 3, ascii, Language, Name, text,
+-        new PublicVisibilityFilter(this, noLineOfSight, accessLevel)
+-    );
++    )
++    {
++        OverheadSpeechSaid?.Invoke(this, text.ToString(), type);
++
++        OutgoingMessagePackets.BroadcastMessage(
++            m_Map, m_Location,
++            Serial, Body, type, hue, 3, ascii, Language, Name, text,
++            new PublicVisibilityFilter(this, noLineOfSight, accessLevel)
++        );
++    }
+ 
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+     public void PublicOverheadMessage(
+MUO_EOF_0
+chmod 0644 $BASE/patches/0028-overhead-speech-hook.patch
 
 # checkout at the pin; the patch stack comes off (last first) on every deploy and goes back on,
 # since a patch under a later one that edits the same lines does not come off alone
@@ -98620,6 +98659,7 @@ as_user git -C "$SRC" cat-file -e "$PIN^{commit}" 2>/dev/null || as_user git -C 
 as_user git -C "$SRC" update-index --no-skip-worktree global.json 2>/dev/null || true
 as_user git -C "$SRC" checkout -q -- global.json 2>/dev/null || true
 head="$(as_user git -C "$SRC" rev-parse -q --verify HEAD 2>/dev/null || true)"
+if as_user git -C "$SRC" apply -R --check "$BASE/patches/0028-overhead-speech-hook.patch" >/dev/null 2>&1; then as_user git -C "$SRC" apply -R "$BASE/patches/0028-overhead-speech-hook.patch"; fi
 if as_user git -C "$SRC" apply -R --check "$BASE/patches/0026-dev-photo-tour.patch" >/dev/null 2>&1; then as_user git -C "$SRC" apply -R "$BASE/patches/0026-dev-photo-tour.patch"; fi
 if as_user git -C "$SRC" apply -R --check "$BASE/patches/0024-dfi-conpvp-arena.patch" >/dev/null 2>&1; then as_user git -C "$SRC" apply -R "$BASE/patches/0024-dfi-conpvp-arena.patch"; fi
 if as_user git -C "$SRC" apply -R --check "$BASE/patches/0023-dfi-bomberman.patch" >/dev/null 2>&1; then as_user git -C "$SRC" apply -R "$BASE/patches/0023-dfi-bomberman.patch"; fi
@@ -98854,6 +98894,14 @@ elif as_user git -C "$SRC" apply -R --check "$BASE/patches/0026-dev-photo-tour.p
 else
     as_user git -C "$SRC" apply --check "$BASE/patches/0026-dev-photo-tour.patch" || true
     die "0026-dev-photo-tour.patch does not apply to the checkout at $PIN; stopping"
+fi
+if as_user git -C "$SRC" apply --check "$BASE/patches/0028-overhead-speech-hook.patch" >/dev/null 2>&1; then
+    as_user git -C "$SRC" apply "$BASE/patches/0028-overhead-speech-hook.patch"
+elif as_user git -C "$SRC" apply -R --check "$BASE/patches/0028-overhead-speech-hook.patch" >/dev/null 2>&1; then
+    echo "muo_shard: 0028-overhead-speech-hook.patch already applied, skipping"
+else
+    as_user git -C "$SRC" apply --check "$BASE/patches/0028-overhead-speech-hook.patch" || true
+    die "0028-overhead-speech-hook.patch does not apply to the checkout at $PIN; stopping"
 fi
 
 # the archive's SDK can trail the SDK version the pin's global.json names; build with the installed one
