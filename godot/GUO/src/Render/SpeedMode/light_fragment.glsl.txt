@@ -224,8 +224,24 @@ void main() {
     // tile's +edge, so +0.5 is the air tile the face looks into. The old -0.5
     // sampled the wall's own (blocker) tile, which read as reach 0 and made
     // room walls black.
-    if(kind==2) world.y+=0.5;
-    else if(kind==3) world.x+=0.5;
+    // PORT DEVIATION (GUO): a wall sprite depicts exactly ONE face -- the
+    // camera-facing one (WallFaces: along X shows +Y, along Y shows +X). The art
+    // has no back, so the field sample below always reads the air on that side.
+    // A source on the other side of the face plane used to paint the wall too,
+    // which reads as light leaking through the wall onto the outside of a house.
+    // A face whose plane the light is behind gets ambient only, unless the light
+    // is high enough to shine over the wall top.
+    bool faceBehind=false;
+    if(kind==2) {
+        world.y+=0.5;
+        float wallTop=surface.z+float(int((surface_data>>20u)&255u));
+        faceBehind = pc.world_radius.y < world.y-0.55 && pc.world_radius.z < wallTop;
+    }
+    else if(kind==3) {
+        world.x+=0.5;
+        float wallTop=surface.z+float(int((surface_data>>20u)&255u));
+        faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.z < wallTop;
+    }
     else if(kind==7) { world.x+=0.35; world.y+=0.35; }
     vec2 sample_uv=(world-pc.reach_bounds.xy)/pc.reach_bounds.zw;
     int structural=structural_lamp_status(surface.xyz,packed,int(pc.screen_mode.z+0.5));
@@ -261,6 +277,8 @@ void main() {
             +textureLod(reach_map,sample_uv-vec2(0,texel.y),0.0).g)/6.0;
     }
     float visibility=smoothstep(0.05,0.95,reachValue)*step(0.001,reach.g);
+    // A face turned away from this source keeps ambient only (see faceBehind).
+    if(faceBehind) visibility=0.0;
     // PORT DEVIATION (GUO, adapted from UOHD2D): roof planes are a receiver by
     // distance + facing only. The floor reach grid stops at the wall line, so
     // roofs take the lamp without the ground reach shadow.
