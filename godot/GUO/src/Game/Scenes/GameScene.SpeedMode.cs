@@ -84,6 +84,9 @@ internal partial class GameScene
     // the light's energy so the scene keeps its brightness.
     private const int SecondaryLightZ = 38;
     private const float SecondaryLightShare = 0.5f;
+    // Experiment switch: the twin emitter is OFF for the isolation pass.
+    // Only one light per source, full energy, so the shadow is unambiguous.
+    private const bool DualEmitter = false;
     // PORT DEVIATION (GUO): nearby light scan. Uses a fixed tile radius around
     // the player rather than the view's chunk list, so light emission does not
     // depend on zoom, culling or whether the lamp itself was drawn.
@@ -210,6 +213,7 @@ internal partial class GameScene
     // PORT DEVIATION (GUO): ADR-0048. Offers are collected by the existing
     // AddLight path; only reach maps are evaluated here, never the full field.
     private static bool _displacementProfileApplied;
+    private static string _lastLightMarkKey;
 
     /// <summary>
     /// PORT DEVIATION (GUO): displacement and parallax are persisted profile
@@ -349,8 +353,9 @@ internal partial class GameScene
             // PORT DEVIATION (GUO): two emitters per source, so the frame's
             // light cap now counts pairs. Keep whole pairs and drop the rest
             // rather than splitting one across the cap.
-            int sources=Math.Min(frame.Count,frame.Lights.Length/2);
-            int entries=sources*2;
+            int emitters=DualEmitter ? 2 : 1;
+            int sources=Math.Min(frame.Count,frame.Lights.Length/emitters);
+            int entries=sources*emitters;
             for(int s=0;s<sources;s++)
             {
                 var source=_rtSources[s];
@@ -373,12 +378,12 @@ internal partial class GameScene
                     radiusCapped,source.Color,source.OffsetX,source.OffsetY,
                     source.Curve,source.Energy*energyMul,source.CustomCurve);
                 var centre=_rtField.LightOrigin(source.X,source.Y);
-                for(int k=0;k<2;k++)
+                for(int k=0;k<emitters;k++)
                 {
-                    int slot=s*2+k;
+                    int slot=s*emitters+k;
                     if(slot>=entries) break;
-                    int z=source.Z+(k==0 ? 0 : SecondaryLightZ);
-                    float share=k==0 ? 1f-SecondaryLightShare : SecondaryLightShare;
+                    int z=source.Z+(DualEmitter && k==1 ? SecondaryLightZ : 0);
+                    float share=DualEmitter ? (k==0 ? 1f-SecondaryLightShare : SecondaryLightShare) : 1f;
                     // The reach is per light: the raised twin sees over the low
                     // walls its partner is cut by, which is the point of the pair.
                     var emission=new RealtimeLightField.Source(source.X,source.Y,z,
@@ -407,6 +412,16 @@ internal partial class GameScene
                 }
             }
             frame.Count=entries;
+            // PORT DEVIATION (GUO): change-only light markers. Each line gives the
+            // exact light the pass will draw and where it lands in viewport pixels,
+            // so an on-screen box can be aimed at it instead of guessed.
+            {
+                var sb=new System.Text.StringBuilder();
+                for(int i=0;i<entries;i++) { ref var e=ref frame.Lights[i];
+                    sb.Append($" [{i}] id={e.Source.Id:X8} tile={e.Source.X},{e.Source.Y} z={e.Source.Z} r={e.Source.Radius} px={e.PixelCentre.X:0},{e.PixelCentre.Y:0} rad={e.PixelRadius:0}"); }
+                string key=sb.ToString();
+                if(key!=_lastLightMarkKey) { _lastLightMarkKey=key; GD.Print($"[lightmark] origin={frame.Origin.X},{frame.Origin.Y}{key}"); }
+            }
             PrepareSpeedLightInputs(frame);
             using (var shadowTiming = new PerfStages.Scope(PerfStages.Stage.SpeedShadow))
                 PrepareSpeedShadowInputs(frame,batcher,matrix);
