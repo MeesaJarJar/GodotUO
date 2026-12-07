@@ -240,18 +240,18 @@ void main() {
     // has no back, so the field sample below always reads the air on that side.
     // A source on the other side of the face plane used to paint the wall too,
     // which reads as light leaking through the wall onto the outside of a house.
-    // A face whose plane the light is behind gets ambient only. world_radius.z
-    // carries the renderer's +10 screen-space lift for lights, so subtract it
-    // before comparing against the face's base (a lamp below the wall top has
-    // not cleared it).
+    // A face whose plane the light is behind gets ambient only -- whatever its
+    // height. A vertical face cannot be lit from behind a wall it is part of,
+    // and the raised twin emitter (z+38) made the old "above the wall top"
+    // exception paint every outer face.
     bool faceBehind=false;
     if(kind==2) {
         world.y+=0.5;
-        faceBehind = pc.world_radius.y < world.y-0.55 && pc.world_radius.z-10.0 < surface.z+12.0;
+        faceBehind = pc.world_radius.y < world.y-0.55;
     }
     else if(kind==3) {
         world.x+=0.5;
-        faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.z-10.0 < surface.z+12.0;
+        faceBehind = pc.world_radius.x < world.x-0.55;
     }
     else if(kind==4) {
         // PORT DEVIATION (GUO): house and multi walls are upright cards, not
@@ -259,13 +259,11 @@ void main() {
         // offset -- a candle held on the far side painted the outside face.
         // A card is drawn for the iso camera, so its air is the +X/+Y quadrant.
         world.x+=0.5; world.y+=0.5;
-        faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.y < world.y-0.55
-                  && pc.world_radius.z-10.0 < surface.z+12.0;
+        faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.y < world.y-0.55;
     }
     else if(kind==7) {
         world.x+=0.35; world.y+=0.35;
-        faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.y < world.y-0.55
-                  && pc.world_radius.z-10.0 < surface.z+12.0;
+        faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.y < world.y-0.55;
     }
     vec2 sample_uv=(world-pc.reach_bounds.xy)/pc.reach_bounds.zw;
     int structural=structural_lamp_status(surface.xyz,packed,int(pc.screen_mode.z+0.5));
@@ -419,6 +417,7 @@ void main() {
     // exemption into a fixed hard disc (the Brit Bank circle). It still
     // certifies visibility below; the polar map draws the real shadow.
     if(pc.screen_mode.w>0.5 && kind==1) shadow=min(shadow,1.0-clamp(texelFetch(mobile_mask,ivec2(gl_FragCoord.xy),0).r,0.0,1.0));
+
     float lit=pc.colour_energy.w*falloff*visibility*shadow;
     // PORT DEVIATION (GUO): the radial lamp starburst that used to live here is
     // gone. It was a fixed 12-spoke decal stamped in each light's quad: the same
