@@ -164,7 +164,6 @@ internal partial class GameScene
             var pinned = SunShadowProjection.FromAngles(profile.SunAzimuth, profile.SunAltitude);
             sky = (pinned.Direction, pinned.Length, pinned.Strength, "profile-angle");
         }
-        frame.CameraTile=new Vector2(_world.Player.X,_world.Player.Y);
         SpeedSunSource=sky.Source;
         // PORT DEVIATION (GUO): the shaft march runs in tile space. `Direction`
         // is the 2D shadow offset (the horizontal travel of the light), so the

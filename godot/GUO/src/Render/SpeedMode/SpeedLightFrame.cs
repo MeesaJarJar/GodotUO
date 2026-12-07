@@ -36,10 +36,6 @@ internal sealed class SpeedLightFrame
     // so this is the unit 3D direction toward the sun; colour is the sun tint.
     internal Vector3 SunDirection3;
     internal Vector3 SunColour = Vector3.One;
-    // PORT DEVIATION (GUO): the viewer's tile. A wall sprite depicts exactly one
-    // face and it is drawn whichever side the camera is on, so the light pass
-    // needs the camera to tell a front view from a view of the sprite's back.
-    internal Vector2 CameraTile;
     internal Rid StructuralSunDepth,StructuralSunParameters;
     internal Rid StructuralLampDepth,StructuralLampParameters;
     internal Rid ReceiverSurface;
