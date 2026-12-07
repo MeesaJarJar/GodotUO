@@ -82,6 +82,10 @@ float lamp_shadow(vec3 relative_position,vec2 normal_xy,bool vertical) {
         // shadowed to lit when the tile's own Z differed by a fraction (UO floors
         // jitter ~1 Z tile to tile), which is the checkerboard banding on a
         // tower floor. Ramp over a wall's height instead.
+        // PORT DEVIATION (GUO): seeing over a blocker's top is a ground/receiver
+        // test. A vertical face on a wall cannot see over that wall whatever its
+        // own Z: if a nearer wall stands between it and the light it is shadowed.
+        // Without this, an interior lamp lit the upper panels of its own wall.
         blocked*=1.0-smoothstep(blocker.y+2.0,blocker.y+6.0,receiver_z);
         // PORT DEVIATION (GUO): a wall is opaque to a lamp. The old 0.75 factor
         // left a quarter of the light on the far side of every wall, which is
@@ -245,13 +249,16 @@ void main() {
     // and the raised twin emitter (z+38) made the old "above the wall top"
     // exception paint every outer face.
     bool faceBehind=false;
+    // The side test uses the face's own plane, before the half-tile air offset
+    // below: the offset places the reach sample, it is not where the wall is.
+    float planeX=world.x, planeY=world.y;
     if(kind==2) {
         world.y+=0.5;
-        faceBehind = pc.world_radius.y < world.y-0.55;
+        faceBehind = pc.world_radius.y < planeY;
     }
     else if(kind==3) {
         world.x+=0.5;
-        faceBehind = pc.world_radius.x < world.x-0.55;
+        faceBehind = pc.world_radius.x < planeX;
     }
     else if(kind==4) {
         // PORT DEVIATION (GUO): house and multi walls are upright cards, not
@@ -259,11 +266,11 @@ void main() {
         // offset -- a candle held on the far side painted the outside face.
         // A card is drawn for the iso camera, so its air is the +X/+Y quadrant.
         world.x+=0.5; world.y+=0.5;
-        faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.y < world.y-0.55;
+        faceBehind = pc.world_radius.x < planeX && pc.world_radius.y < planeY;
     }
     else if(kind==7) {
         world.x+=0.35; world.y+=0.35;
-        faceBehind = pc.world_radius.x < world.x-0.55 && pc.world_radius.y < world.y-0.55;
+        faceBehind = pc.world_radius.x < planeX && pc.world_radius.y < planeY;
     }
     vec2 sample_uv=(world-pc.reach_bounds.xy)/pc.reach_bounds.zw;
     int structural=structural_lamp_status(surface.xyz,packed,int(pc.screen_mode.z+0.5));
@@ -305,8 +312,12 @@ void main() {
     // by the 3D falloff (which already bounds the light's radius), the polar
     // shadow, and which side of its plane the source is on.
     if(verticalFace) visibility=1.0;
-    // A face turned away from this source keeps ambient only (see faceBehind).
-    if(faceBehind) visibility=0.0;
+    // PORT DEVIATION (GUO): the face-side test is disabled. UO wall art has one
+    // face only, and a room's light is physically behind the face the sprite
+    // draws, so any side rule darkens the walls of the room the player is in.
+    // Leaks are handled by the polar shadow; the structural fix is to carry the
+    // wall plane and its normal sign per piece and pick the side from the room.
+    // if(faceBehind) visibility=0.0;
     // PORT DEVIATION (GUO, adapted from UOHD2D): roof planes are a receiver by
     // distance + facing only. The floor reach grid stops at the wall line, so
     // roofs take the lamp without the ground reach shadow.
