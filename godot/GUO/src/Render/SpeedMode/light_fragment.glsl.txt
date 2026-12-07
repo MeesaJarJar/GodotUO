@@ -299,6 +299,12 @@ void main() {
             +textureLod(reach_map,sample_uv-vec2(0,texel.y),0.0).g)/6.0;
     }
     float visibility=smoothstep(0.05,0.95,reachValue)*step(0.001,reach.g);
+    // PORT DEVIATION (GUO): a vertical face has no ground reach map of its own --
+    // its sample lands on the wall's own blocked tile, so the reach read ~0 and
+    // the old "above the lamp" override had to light every wall. A face is lit
+    // by the 3D falloff (which already bounds the light's radius), the polar
+    // shadow, and which side of its plane the source is on.
+    if(verticalFace) visibility=1.0;
     // A face turned away from this source keeps ambient only (see faceBehind).
     if(faceBehind) visibility=0.0;
     // PORT DEVIATION (GUO, adapted from UOHD2D): roof planes are a receiver by
@@ -310,7 +316,12 @@ void main() {
     // stands on. A paver "roof" is not roof-flagged, so it is class 1 and used
     // to take that map: the lamp's footprint was painted on the roof as a soft
     // blob. Height, not class, is what makes the reach irrelevant here.
-    if(surface.z > pc.world_radius.z + 2.0) visibility=1.0;
+    // PORT DEVIATION (GUO): only a horizontal receiver above the lamp is out of
+    // the ground reach map's hands. A wall face above the lamp is still a wall
+    // face: this override used to re-enable every panel above the candle, which
+    // is why a face behind its own light stayed lit however the side test was
+    // tuned.
+    if(!verticalFace && surface.z > pc.world_radius.z + 2.0) visibility=1.0;
     // Certified segments supersede the old top-only reach grid. Multiplying
     // both would keep a raised beam's false ground shadow even when clear.
     // PORT DEVIATION (GUO): the structural lamp test sees a vertical face itself
