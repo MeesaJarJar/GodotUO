@@ -217,5 +217,17 @@ void main() {
         // the tile boundary is amplified into a zigzag. That path is off.
         nt = mix(nt, art_n, art_bump);
     }
-    normal_out = vec4(nt * 0.5 + 0.5, 1.0);
+    // PORT DEVIATION (GUO): the wall face's plane, as a delta from this
+    // fragment, rides in the normal attachment's unused alpha (0.5 = none).
+    // The light pass needs the real plane for its wall-between side test.
+    float planeDelta = 0.0;
+    if (kind == 2u || kind == 3u) {
+        int code = int((surface_data >> 8u) & 15u);
+        bool expanded = kind0 == 9u || kind0 == 10u;
+        if (expanded) code |= int((surface_data >> 28u) & 15u) << 4;
+        float off = expanded ? float(code) / 255.0 : float(code) / 15.0;
+        float plane = kind == 2u ? surface_tile.y + off : surface_tile.x + off;
+        planeDelta = clamp(plane - (kind == 2u ? point.y : point.x), -1.0, 1.0);
+    }
+    normal_out = vec4(nt * 0.5 + 0.5, planeDelta * 0.5 + 0.5);
 }

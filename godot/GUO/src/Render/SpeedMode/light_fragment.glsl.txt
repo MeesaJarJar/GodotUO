@@ -249,16 +249,24 @@ void main() {
     // and the raised twin emitter (z+38) made the old "above the wall top"
     // exception paint every outer face.
     bool faceBehind=false;
-    // The side test uses the face's own plane, before the half-tile air offset
-    // below: the offset places the reach sample, it is not where the wall is.
-    float planeX=world.x, planeY=world.y;
+    // PORT DEVIATION (GUO): the viewer and light arrive origin-relative; the
+    // fragment's world position is absolute. Compare them in one space.
+    vec2 viewer=pc.displacement.yz;
+    bool viewerValid=pc.displacement.w>0.5;
+    vec2 lightAbs=pc.world_radius.xy+pc.origin_curve.xy;
+    vec2 viewerAbs=viewer+pc.origin_curve.xy;
+    // The wall face's plane delta is in the normal attachment's alpha.
+    float planeDelta=texelFetch(normal_buffer,ivec2(gl_FragCoord.xy),0).a*2.0-1.0;
+    float wallPlaneCoord=0.0;
     if(kind==2) {
+        float planeY=world.y+planeDelta; wallPlaneCoord=planeY;
         world.y+=0.5;
-        faceBehind = pc.world_radius.y < planeY;
+        faceBehind = viewerValid && ((lightAbs.y>=planeY)!=(viewerAbs.y>=planeY));
     }
     else if(kind==3) {
+        float planeX=world.x+planeDelta; wallPlaneCoord=planeX;
         world.x+=0.5;
-        faceBehind = pc.world_radius.x < planeX;
+        faceBehind = viewerValid && ((lightAbs.x>=planeX)!=(viewerAbs.x>=planeX));
     }
     else if(kind==4) {
         // PORT DEVIATION (GUO): house and multi walls are upright cards, not
@@ -266,11 +274,11 @@ void main() {
         // offset -- a candle held on the far side painted the outside face.
         // A card is drawn for the iso camera, so its air is the +X/+Y quadrant.
         world.x+=0.5; world.y+=0.5;
-        faceBehind = pc.world_radius.x < planeX && pc.world_radius.y < planeY;
+        faceBehind = false;
     }
     else if(kind==7) {
         world.x+=0.35; world.y+=0.35;
-        faceBehind = pc.world_radius.x < planeX && pc.world_radius.y < planeY;
+        faceBehind = false;
     }
     vec2 sample_uv=(world-pc.reach_bounds.xy)/pc.reach_bounds.zw;
     int structural=structural_lamp_status(surface.xyz,packed,int(pc.screen_mode.z+0.5));
@@ -312,12 +320,10 @@ void main() {
     // by the 3D falloff (which already bounds the light's radius), the polar
     // shadow, and which side of its plane the source is on.
     if(verticalFace) visibility=1.0;
-    // PORT DEVIATION (GUO): the face-side test is disabled. UO wall art has one
-    // face only, and a room's light is physically behind the face the sprite
-    // draws, so any side rule darkens the walls of the room the player is in.
-    // Leaks are handled by the polar shadow; the structural fix is to carry the
-    // wall plane and its normal sign per piece and pick the side from the room.
-    // if(faceBehind) visibility=0.0;
+    // PORT DEVIATION (GUO): a face is dark when the wall stands between it and
+    // the viewer -- the same side lights it, the far side does not. Ambience
+    // still reaches it (the ambient pass returns earlier).
+    if(faceBehind) visibility=0.0;
     // PORT DEVIATION (GUO, adapted from UOHD2D): roof planes are a receiver by
     // distance + facing only. The floor reach grid stops at the wall line, so
     // roofs take the lamp without the ground reach shadow.
@@ -421,8 +427,8 @@ void main() {
     // threshold), and verticalFace lets the shadow apply to a face above the
     // ground lamp.
     vec3 shadow_position=surface.xyz;
-    if(kind==2) shadow_position.y+=0.5;
-    else if(kind==3) shadow_position.x+=0.5;
+    if(kind==2) shadow_position.y += viewerValid && viewerAbs.y>=wallPlaneCoord ? 0.3 : -0.3;
+    else if(kind==3) shadow_position.x += viewerValid && viewerAbs.x>=wallPlaneCoord ? 0.3 : -0.3;
     else if(kind==7) { shadow_position.x+=0.35; shadow_position.y+=0.35; }
     float shadow=lamp_shadow(shadow_position-pc.world_radius.xyz,normal_xy,verticalFace);
     // PORT DEVIATION (GUO, adapted from UOHD2D S2d): a light with a polar map

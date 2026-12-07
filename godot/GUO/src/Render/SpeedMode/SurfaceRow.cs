@@ -20,6 +20,7 @@ internal readonly struct SurfaceRow
         if (kind is 5 or 8) Data |= (uint)(Math.Clamp(planeX,-6,6)+8) << 8 | (uint)(Math.Clamp(planeY,-6,6)+8) << 28;
         else if (kind == 4) Data |= ((uint)planeX & 15u) << 8 | ((uint)planeY & 15u) << 28;
         else if (kind is 9 or 10) Data |= ((uint)planeX & 15u) << 8 | (((uint)planeX >> 4) & 15u) << 28;
+        else if (kind is 2 or 3) Data |= ((uint)planeX & 15u) << 8;
         else if (kind == 1 && physical) Data |= 256u;
     }
 
@@ -65,6 +66,8 @@ internal readonly struct SurfaceRow
     {
         if (obj == null) return default;
         int kind = 4, flags = 0, height = 0;
+        // PORT DEVIATION (GUO): wall face plane offset (0..15) for the light pass.
+        int wallPlane = 0;
         if (obj is Land land)
         {
             kind = land.TileData.IsWet ? 6 : 1;
@@ -82,6 +85,8 @@ internal readonly struct SurfaceRow
                 {
                     var faces = WallFaces.For(obj.Graphic);
                     kind = faces.Count > 0 && faces.First.AlongX ? 2 : 3;
+                    if (faces.Count > 0)
+                        wallPlane = Math.Clamp((int)MathF.Round(faces.First.Offset * 15f), 0, 15);
                     // Both faces are resolved per fragment around the tile's centre.
                     if (faces.Count == 2) {
                         int alongX=(WallAt(obj,obj.X-1,obj.Y)?1:0)+(WallAt(obj,obj.X+1,obj.Y)?1:0);
@@ -105,7 +110,7 @@ internal readonly struct SurfaceRow
             if (tile.IsRoof || (tile.IsSurface && tile.Height < 4 && above.Z >= obj.Z + RealtimeLightField.UpperFloorZ))
             { flags |= 1; break; }
         }
-        int gx=0,gy=0;
+        int gx=wallPlane,gy=0;
         if (kind==5) {
             int? east=RoofAt(obj,obj.X+1,obj.Y), west=RoofAt(obj,obj.X-1,obj.Y);
             int? south=RoofAt(obj,obj.X,obj.Y+1), north=RoofAt(obj,obj.X,obj.Y-1);

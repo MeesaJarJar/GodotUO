@@ -36,6 +36,8 @@ internal sealed class SpeedLightFrame
     // so this is the unit 3D direction toward the sun; colour is the sun tint.
     internal Vector3 SunDirection3;
     internal Vector3 SunColour = Vector3.One;
+    // PORT DEVIATION (GUO): the viewer's tile for the wall-between side test.
+    internal Vector2 ViewerTile;
     internal Rid StructuralSunDepth,StructuralSunParameters;
     internal Rid StructuralLampDepth,StructuralLampParameters;
     internal Rid ReceiverSurface;
