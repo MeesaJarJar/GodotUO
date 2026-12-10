@@ -192,9 +192,9 @@ public partial class NativeLampSceneProbe : Node
             Check(SpeedModeBindings.Current.LightTarget==null&&SpeedModeBindings.Current.Surface==null,"parent off bindings clear");
             profile.LightingSpeedMode=true;await Draw("unload-active-warm");await Draw("unload-active");
             var retained=Field<SpeedShadowInputs>(scene,"_speedShadows");
-            Check(Field<LampShadowFrame>(retained,"_polar")!=null&&Field<ProjectedShadowMaskRd[]>(retained,"_mobile").Any(m=>m!=null),"unload starts with live native lamp resources");
+            Check(Field<GUO.Renderer.SpeedMode.PhysicalWorld.StructuralLampDepthRd[]>(retained,"_lamp3d").Any(l=>l!=null)&&Field<ProjectedShadowMaskRd[]>(retained,"_mobile").Any(m=>m!=null),"unload starts with live native lamp resources");
             game.SetScene(new LoginScene(world));await Painted();await Painted();
-            Check(Field<LampShadowFrame>(retained,"_polar")==null&&Field<ProjectedShadowMaskRd[]>(retained,"_mobile").All(m=>m==null),"unload releases lamp atlas/mobile masks");
+            Check(Field<GUO.Renderer.SpeedMode.PhysicalWorld.StructuralLampDepthRd[]>(retained,"_lamp3d").All(l=>l==null)&&Field<ProjectedShadowMaskRd[]>(retained,"_mobile").All(m=>m==null),"unload releases lamp atlas/mobile masks");
             Check(!GUO.Network.NetClient.Socket.IsConnected,"fixture stayed disconnected");
             bool qualified=body>0&&dressed>0&&mounted>0&&seated>0&&flippedOutput>0&&resizedOutput>0;
             File.WriteAllText(Path.Combine(_out,"data","acceptance.json"),JsonSerializer.Serialize(new{pass=qualified,body,dressed,mounted,seated,flippedOutput,resizedOutput,offDiff=0,bindingsClear=true,unloadReleased=true,hiddenDeadExcluded=true,disconnected=true,limitation=qualified?null:"Native masks exist but at least one pose has no attributable shadow pixels; no guard bypass."},new JsonSerializerOptions{WriteIndented=true}));

@@ -41,7 +41,6 @@ internal sealed class SpeedShadowInputs
     internal StructuralLampDepthRd StructuralLamp { get; private set; }
     internal bool ShelterEnabled;
     internal PhysicalShelterPassRd Shelter { get; private set; }
-    private LampShadowFrame _polar;
     private ProjectedShadowMaskRd _sun;
     private readonly ProjectedShadowMaskRd[] _mobile = new ProjectedShadowMaskRd[128];
     private readonly StructuralLampDepthRd[] _lamp3d = new StructuralLampDepthRd[SpeedLightFrame.Max3dLamps];
@@ -160,7 +159,6 @@ internal sealed class SpeedShadowInputs
     // resize or shutdown. Objects may be recreated on a later valid ticket.
     internal void Release()
     {
-        _polar?.Dispose(); _polar=null;
         _sun?.DisposeAll(); _sun=null;
         StructuralSun?.Dispose(); StructuralSun=null;
         foreach(var l in _lamp3d) l?.Dispose();
