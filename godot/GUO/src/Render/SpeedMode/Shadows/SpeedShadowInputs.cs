@@ -70,7 +70,8 @@ internal sealed class SpeedShadowInputs
         for(int i=0;i<frame.Lamp3dDepth.Length;i++) frame.Lamp3dDepth[i]=frame.Lamp3dParameters[i]=default;
         frame.PhysicalWorld=PhysicalWorld;
         frame.PhysicalShelter=null;
-        for(int i=0;i<frame.Count;i++) { frame.Lights[i].ShadowRow=-1; frame.Lights[i].MobileShadow=default; }
+        for(int i=0;i<frame.Count;i++) { frame.Lights[i].ShadowRow=-1; frame.Lights[i].MobileShadow=default;
+            frame.Lights[i].LampDepth3d=frame.Lights[i].LampParams3d=default; }
         // PORT DEVIATION (GUO): 3D lamp shadows, one depth atlas per selected
         // light; no polar atlas and no polar sampling are used.
         if(Requested>0 && LampCount>0 && PhysicalWorld!=null)
@@ -84,8 +85,8 @@ internal sealed class SpeedShadowInputs
                 _lamp3d[s]??=new StructuralLampDepthRd();
                 _lamp3d[s].Render(rd,PhysicalWorld,projection);
                 if(_lamp3d[s].DepthRid.IsValid) {
-                    frame.Lamp3dDepth[s]=_lamp3d[s].DepthRid;
-                    frame.Lamp3dParameters[s]=_lamp3d[s].ParametersRid;
+                    frame.Lights[offer].LampDepth3d=_lamp3d[s].DepthRid;
+                    frame.Lights[offer].LampParams3d=_lamp3d[s].ParametersRid;
                     frame.Lights[offer].ShadowRow=s;
                     frame.Lamp3dCount=s+1;
                 }

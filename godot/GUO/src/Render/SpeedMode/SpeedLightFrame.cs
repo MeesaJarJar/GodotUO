@@ -16,6 +16,8 @@ internal sealed class SpeedLightFrame
         internal float PixelRadius, Flicker;
         internal int ShadowRow;
         internal Rid MobileShadow;
+        // PORT DEVIATION (GUO): this light's own 3D depth atlas.
+        internal Rid LampDepth3d,LampParams3d;
     }
     internal readonly Entry[] Lights=new Entry[RealtimeLightEffects.FrameLightCap];
     internal int Count, Soften;

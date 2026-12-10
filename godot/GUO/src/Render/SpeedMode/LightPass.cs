@@ -252,8 +252,8 @@ internal sealed partial class OrderedWorldDevice
                 ref var light=ref frame.Lights[i];
                 sets[i]=ReachSetRT(light.Reach);
                 // PORT DEVIATION (GUO): this light's own 3D depth atlas.
-                Rid lampDepth3d=i<frame.Lamp3dCount ? frame.Lamp3dDepth[i] : default;
-                Rid lampParams3d=i<frame.Lamp3dCount ? frame.Lamp3dParameters[i] : default;
+                Rid lampDepth3d=light.LampDepth3d;
+                Rid lampParams3d=light.LampParams3d;
                 shadows[i]=BindShadowInputsRT(frame,light.MobileShadow,lampDepth3d,lampParams3d);
                 if(light.Source.CustomCurve is { Length:>1 } custom) {
                     customCurves=true;
@@ -301,7 +301,7 @@ internal sealed partial class OrderedWorldDevice
                             ScreenMode=new Vector4(Size.X,Size.Y,i,light.MobileShadow.IsValid ? 1 : 0),
                             OriginCurve=new Vector4(frame.Origin.X,frame.Origin.Y,(int)source.Curve,
                                 normalStrength),
-                            Unused=new Vector4(light.ShadowRow,frame.ShadowSoftnessTenths,(i<frame.Lamp3dCount && frame.Lamp3dDepth[i].IsValid) ? 1 : 0,
+                            Unused=new Vector4(light.ShadowRow,frame.ShadowSoftnessTenths,light.LampDepth3d.IsValid ? 1 : 0,
                                 Math.Clamp(GUO.Configuration.ProfileManager.CurrentProfile?.LightShafts ?? 0,0,100)*0.01f),
                             AmbientRoof=new Vector4(frame.Specular,Math.Clamp(frame.Gloss,1f,100f),frame.FloorNormalRelief,ambientOcclusion ? 1 : 0),
                             Displacement=new Vector4(_displacementActive ? 12f*EffectiveDisplacement() : 0f,
