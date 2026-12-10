@@ -101,6 +101,31 @@ float lamp_shadow(vec3 relative_position,vec2 normal_xy,bool vertical) {
     }
     return result;
 }
+// PORT DEVIATION (GUO): real 3D lamp shadow. Mirrors PhysicalLampProjection.
+// TryProject: six perspective faces packed in a 3x2 D32 atlas.
+float lamp_visible3d(vec3 position) {
+    if(physical_lamp.domain.w<0.5) return 1.0;
+    vec3 p=position-physical_lamp.lamp.xyz;
+    p.z*=0.12856487;
+    vec3 a=abs(p);
+    int face=(a.x>=a.y && a.x>=a.z)?(p.x>=0.0?0:1):(a.y>=a.z?(p.y>=0.0?2:3):(p.z>=0.0?4:5));
+    vec3 fwd,right,up;
+    if(face==0){fwd=vec3(1,0,0);right=vec3(0,-1,0);up=vec3(0,0,1);}
+    else if(face==1){fwd=vec3(-1,0,0);right=vec3(0,1,0);up=vec3(0,0,1);}
+    else if(face==2){fwd=vec3(0,1,0);right=vec3(1,0,0);up=vec3(0,0,1);}
+    else if(face==3){fwd=vec3(0,-1,0);right=vec3(-1,0,0);up=vec3(0,0,1);}
+    else if(face==4){fwd=vec3(0,0,1);right=vec3(1,0,0);up=vec3(0,-1,0);}
+    else {fwd=vec3(0,0,-1);right=vec3(1,0,0);up=vec3(0,1,0);}
+    float major=dot(fwd,p);
+    if(major<physical_lamp.info.y || major>=physical_lamp.info.z) return 1.0;
+    vec2 uv=vec2(dot(right,p),dot(up,p))/(major*physical_lamp.info.w)*0.5+0.5;
+    float inset=0.5/physical_lamp.info.x;
+    uv=clamp(uv,vec2(inset),vec2(1.0-inset));
+    vec2 atlasUv=(vec2(float(face%3),float(face/3))+uv)*vec2(1.0/3.0,1.0/2.0);
+    float depth=major/physical_lamp.info.z;
+    float d=textureLod(structural_lamp_depth,atlasUv,0.0).r;
+    return d<depth-physical_lamp.domain.z ? 0.0 : 1.0;
+}
 void main() {
     vec4 surface=texelFetch(surface_buffer,ivec2(gl_FragCoord.xy),0);
     int packed=int(surface.w+0.5), kind=packed&15;
@@ -449,7 +474,7 @@ void main() {
     if(kind==2) shadow_position.y += lightAbs.y>=wallPlaneCoord ? 0.3 : -0.3;
     else if(kind==3) shadow_position.x += lightAbs.x>=wallPlaneCoord ? 0.3 : -0.3;
     else if(kind==7) { shadow_position.x+=0.35; shadow_position.y+=0.35; }
-    float shadow=lamp_shadow(shadow_position-pc.world_radius.xyz,normal_xy,verticalFace);
+    float shadow=lamp_visible3d(shadow_position);
     // PORT DEVIATION (GUO, adapted from UOHD2D S2d): a light with a polar map
     // draws the real wall edge itself, so the floor must not also take the hard
     // per-tile reach shadow: that band is what stopped ~2 tiles short of the
