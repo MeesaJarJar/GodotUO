@@ -54,6 +54,10 @@ internal sealed partial class OrderedWorldDevice
     internal static bool NormalStrengthFromFlag;
     // PORT DEVIATION (GUO): change-only proof the push carries the value.
     private static string _lastLightNormalKey;
+    private static int _lastMaskMode=-1;
+    // PORT DEVIATION (GUO): the active diagnostic mask (0 = off), shared with the
+    // frame build so debug quads can cover the whole viewport.
+    internal static int LightMaskMode => _lastMaskMode<0 ? (int.TryParse(System.Environment.GetEnvironmentVariable("GUO_LIGHTMASK"),out int m) ? Math.Clamp(m,0,7) : 0) : _lastMaskMode;
 
     private void EnsureLightRT()
     {
@@ -124,8 +128,15 @@ internal sealed partial class OrderedWorldDevice
 #if GUO_LABS
         ambientOutput=GUO.Labs.LightingStudy.LightingStudy.AmbientGlsl+ambientOutput;
 #endif
+        // PORT DEVIATION (GUO): diagnostic light masks. GUO_LIGHTMASK=1..7 turns
+        // the light pass into a labelled mask instead of shading; restart picks
+        // it up. 1 surface class, 2 visibility/shadow/side, 3 wall-between side,
+        // 4 art normal, 5 falloff, 6 reach, 7 which light paints the pixel.
+        int maskMode=0;
+        if(int.TryParse(System.Environment.GetEnvironmentVariable("GUO_LIGHTMASK"),out int mm)) maskMode=Math.Clamp(mm,0,7);
+        if(maskMode!=_lastMaskMode) { _lastMaskMode=maskMode; GD.Print($"[lightmask] mode={maskMode}"); }
         using var source=new RDShaderSource { Language=RD.ShaderLanguage.Glsl,
-            SourceVertex=SpeedShader(vertex),SourceFragment=SpeedShader(fragment)
+            SourceVertex=SpeedShader(vertex),SourceFragment=SpeedShader(fragment).Replace("#version 450", "#version 450\n#define GUO_LIGHTMASK "+maskMode)
                 .Replace("// STRUCTURAL_LAMP_SAMPLING",StructuralLampDepthRd.SamplingGlsl)
                 .Replace("// AMBIENT_LIGHT_OUTPUT",ambientOutput) };
         using var code=_rd.ShaderCompileSpirVFromSource(source);

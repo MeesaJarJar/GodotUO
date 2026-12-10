@@ -407,8 +407,10 @@ internal partial class GameScene
                     // lamp's own tile, so a tight quad sliced the pool with a hard
                     // horizontal line at its top edge. The shader already bounds the
                     // pool by the world radius, so the quad can be generous.
+                    float quadRadius=GUO.Renderer.DepthWorld.OrderedWorldDevice.LightMaskMode>0
+                        ? 20000f : 1.6f*emission.Radius*22*zoomLen*1.35f;
                     frame.Lights[slot]=new SpeedLightFrame.Entry { Source=emission,Reach=reach,PixelCentre=pixel,
-                        PixelRadius=1.6f*emission.Radius*22*zoomLen*1.35f,Flicker=flicker,ShadowRow=-1 };
+                        PixelRadius=quadRadius,Flicker=flicker,ShadowRow=-1 };
                 }
             }
             frame.Count=entries;

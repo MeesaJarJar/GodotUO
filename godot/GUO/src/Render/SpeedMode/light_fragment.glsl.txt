@@ -239,7 +239,11 @@ void main() {
     // Eleven UO Z units occupy one tile's vertical screen extent.
     vec3 physical=vec3(delta.xy,delta.z/11.0);
     float t=length(physical)/pc.world_radius.w;
+#if GUO_LIGHTMASK==1 || GUO_LIGHTMASK==4
+    // surface-property masks cover the whole viewport
+#else
     if(t>=1.0) discard;
+#endif
     vec2 world=surface.xy+pc.origin_curve.xy;
     // PORT DEVIATION (GUO, adapted from UOHD2D): a wall's face plane sits on the
     // tile's +edge, so +0.5 is the air tile the face looks into. The old -0.5
@@ -260,6 +264,7 @@ void main() {
     vec2 viewer=pc.displacement.yz;
     bool viewerValid=pc.displacement.w>0.5;
     vec2 lightAbs=pc.world_radius.xy+pc.origin_curve.xy;
+    vec2 lightSide=floor(lightAbs)+0.5;
     vec2 viewerAbs=viewer+pc.origin_curve.xy;
     // The wall face's plane delta is in the normal attachment's alpha.
     float planeDelta=texelFetch(normal_buffer,ivec2(gl_FragCoord.xy),0).a*2.0-1.0;
@@ -299,7 +304,10 @@ void main() {
     // a dark building is as dark as the floor beneath it. Roof planes keep the
     // distance + facing exemption (no ground shadow wedges on roofs).
     bool wallFace=kind==2 || kind==3 || kind==4 || kind==5 || kind==8 || kind==7;
+#if GUO_LIGHTMASK==1 || GUO_LIGHTMASK==4
+#else
     if(structural<0 && !inside_reach && !wallFace) discard;
+#endif
     vec2 reach=inside_reach ? textureLod(reach_map,sample_uv,0.0).rg : vec2(0);
     // Four reach samples per tile: a half-texel ramp is exactly 1/8 tile.
     // PORT DEVIATION (GUO): a wide reach feather turns the tile-quantised
@@ -452,6 +460,46 @@ void main() {
     // certifies visibility below; the polar map draws the real shadow.
     if(pc.screen_mode.w>0.5 && kind==1) shadow=min(shadow,1.0-clamp(texelFetch(mobile_mask,ivec2(gl_FragCoord.xy),0).r,0.0,1.0));
 
+#if GUO_LIGHTMASK
+    // PORT DEVIATION (GUO): diagnostic masks, one light only except mode 7.
+    // 1 class, 2 shadow/visibility/behind, 3 same-side, 4 art normal,
+    // 5 falloff, 6 reach, 7 which light paints the pixel.
+    {
+        int dbgLight=int(pc.screen_mode.z+0.5);
+        if (GUO_LIGHTMASK==7) {
+            vec3 c=dbgLight==0?vec3(3.0,0.0,0.0):dbgLight==1?vec3(0.0,3.0,0.0)
+                  :dbgLight==2?vec3(0.0,0.0,3.0):dbgLight==3?vec3(3.0,3.0,0.0):vec3(2.0,0.0,2.0);
+            light=vec4(c*visibility*shadow,0.0); return;
+        }
+        if (GUO_LIGHTMASK==1) {
+            vec3 c=kind==1?vec3(0.0,3.0,0.0):kind==2?vec3(3.0,0.0,0.0):kind==3?vec3(0.0,0.0,3.0)
+                  :kind==4?vec3(3.0,3.0,0.0):kind==5?vec3(3.0,0.0,3.0):kind==7?vec3(0.0,3.0,3.0)
+                  :kind==8?vec3(3.0):vec3(0.3);
+            light=vec4(c,0.0); return;
+        }
+        if (GUO_LIGHTMASK==2) {
+            light=vec4((1.0-shadow)*3.0,visibility*3.0,(faceBehind?3.0:0.0),0.0); return;
+        }
+        if (GUO_LIGHTMASK==3) {
+            bool same=!viewerValid;
+            if (viewerValid && kind==2) same=(lightSide.y>=wallPlaneCoord)==(viewerAbs.y>=wallPlaneCoord);
+            else if (viewerValid && kind==3) same=(lightSide.x>=wallPlaneCoord)==(viewerAbs.x>=wallPlaneCoord);
+            else if (viewerValid) same=true;
+            light=vec4(same?0.0:3.0,same?3.0:0.0,verticalFace?1.5:0.0,0.0); return;
+        }
+        if (GUO_LIGHTMASK==4) {
+            vec3 n=texelFetch(normal_buffer,ivec2(gl_FragCoord.xy),0).rgb;
+            light=vec4(n*2.0,0.0); return;
+        }
+        if (GUO_LIGHTMASK==5) {
+            float d=length(pc.world_radius.xyz-surface.xyz)/max(1.0,pc.world_radius.w);
+            light=vec4(vec3(1.0-clamp(d,0.0,1.0))*3.0,0.0); return;
+        }
+        if (GUO_LIGHTMASK==6) {
+            light=vec4(reach.r*3.0,reach.g*3.0,inside_reach?3.0:0.0,0.0); return;
+        }
+    }
+#endif
     float lit=pc.colour_energy.w*falloff*visibility*shadow;
     // PORT DEVIATION (GUO): the radial lamp starburst that used to live here is
     // gone. It was a fixed 12-spoke decal stamped in each light's quad: the same
