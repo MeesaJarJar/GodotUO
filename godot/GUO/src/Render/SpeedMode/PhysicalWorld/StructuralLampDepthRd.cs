@@ -3,6 +3,8 @@ using System;
 using System.Runtime.InteropServices;
 using Godot;
 using RD = Godot.RenderingDevice;
+using N2 = System.Numerics.Vector2;
+using N3 = System.Numerics.Vector3;
 using N4 = System.Numerics.Vector4;
 
 namespace GUO.Renderer.SpeedMode.PhysicalWorld;
@@ -15,8 +17,12 @@ namespace GUO.Renderer.SpeedMode.PhysicalWorld;
 internal sealed class StructuralLampDepthRd : IDisposable
 {
     internal const int ParameterHeaderBytes = 80;
+    // One stream position plus one art UV/cell word per vertex (std430 vec4s).
+    private const int VertexBytes = 32;
     private RD _rd;
     private Rid _shader, _pipeline, _depth, _framebuffer, _vertices, _parameters, _set;
+    private Rid _artMask, _artMaskSampler;
+    private ulong _artMaskVersion;
     private uint _vertexCapacity, _parameterCapacity;
     private int _resolution, _vertexCount;
     private byte[] _vertexUpload = Array.Empty<byte>(), _parameterUpload = Array.Empty<byte>();
@@ -37,7 +43,8 @@ internal sealed class StructuralLampDepthRd : IDisposable
     internal static bool ProbeBypass;
 #endif
 
-    internal void Render(RD device, PhysicalWorldSnapshot snapshot, in PhysicalLampProjection projection)
+    internal void Render(RD device, PhysicalWorldSnapshot snapshot, in PhysicalLampProjection projection,
+        ReadOnlySpan<byte> artMask = default, ulong artMaskVersion = 0)
     {
         Ready = false;
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -50,6 +57,7 @@ internal sealed class StructuralLampDepthRd : IDisposable
             EnsureResources(projection.FaceResolution);
             bool geometryChanged = !ReferenceEquals(_uploaded, snapshot);
             if (geometryChanged) UploadGeometry(snapshot);
+            EnsureArtMask(artMask, artMaskVersion);
             bool coverageChanged = !ReferenceEquals(_covered, snapshot)
                 || _coveredProjection.Lamp != projection.Lamp;
             if (coverageChanged)
@@ -113,19 +121,72 @@ internal sealed class StructuralLampDepthRd : IDisposable
         int count = 0;
         foreach (ref readonly PhysicalTriangle triangle in snapshot.Triangles.Span)
             if ((triangle.Material & PhysicalMaterial.BlocksLocalLight) != 0) count += 3;
-        int bytes = checked(count * 16);
-        EnsureBuffer(ref _vertices, ref _vertexCapacity, Math.Max(16, bytes));
+        int bytes = checked(count * VertexBytes);
+        EnsureBuffer(ref _vertices, ref _vertexCapacity, Math.Max(VertexBytes, bytes));
         if (_vertexUpload.Length < bytes) _vertexUpload = new byte[_vertexCapacity];
         Span<N4> vertices = MemoryMarshal.Cast<byte, N4>(_vertexUpload.AsSpan(0, bytes));
         int i = 0;
         foreach (ref readonly PhysicalTriangle triangle in snapshot.Triangles.Span)
         {
             if ((triangle.Material & PhysicalMaterial.BlocksLocalLight) == 0) continue;
-            vertices[i++] = new N4(triangle.A, 1); vertices[i++] = new N4(triangle.B, 1); vertices[i++] = new N4(triangle.C, 1);
+            // PORT DEVIATION (GUO): art cell + native UV ride with the vertex so
+            // the fragment can discard a window's transparent opening texel.
+            Push(vertices, ref i, triangle.A, triangle.UvA, triangle.MaskCell);
+            Push(vertices, ref i, triangle.B, triangle.UvB, triangle.MaskCell);
+            Push(vertices, ref i, triangle.C, triangle.UvC, triangle.MaskCell);
         }
         if (bytes > 0 && _rd.BufferUpdate(_vertices, 0, (uint)bytes, _vertexUpload.AsSpan(0, bytes)) != Error.Ok)
             throw new InvalidOperationException("Structural lamp geometry upload failed.");
         _vertexCount = count; _uploaded = snapshot; GeometryUploads++;
+    }
+
+    private static void Push(Span<N4> vertices, ref int i, N3 position, N2 uv, int maskCell)
+    {
+        vertices[i++] = new N4(position, 1);
+        vertices[i++] = new N4(uv.X, uv.Y, maskCell, 0);
+    }
+
+    // The published atlas is game-thread data; the render thread only uploads it
+    // when its version moves. An empty span means "no window art in this frame".
+    private void EnsureArtMask(ReadOnlySpan<byte> artMask, ulong version)
+    {
+        if (!_artMask.IsValid)
+        {
+            var usage = RD.TextureUsageBits.SamplingBit | RD.TextureUsageBits.CanUpdateBit;
+            if (!_rd.TextureIsFormatSupportedForUsage(RD.DataFormat.R8Unorm, usage))
+                throw new NotSupportedException("Structural lamps require a sampleable R8 window-art mask.");
+            using var format = new RDTextureFormat
+            {
+                Width = (uint)ArtMaskAtlas.Size, Height = (uint)ArtMaskAtlas.Size, Depth = 1,
+                ArrayLayers = 1, Mipmaps = 1, TextureType = RD.TextureType.Type2D,
+                Samples = RD.TextureSamples.Samples1, Format = RD.DataFormat.R8Unorm, UsageBits = usage
+            };
+            using var view = new RDTextureView();
+            _artMask = _rd.TextureCreate(format, view,
+                new Godot.Collections.Array<byte[]> { artMask.IsEmpty ? OpaqueMask() : artMask.ToArray() });
+            Require(_artMask, "window-art mask");
+            using var sampler = new RDSamplerState
+            {
+                MagFilter = RD.SamplerFilter.Nearest, MinFilter = RD.SamplerFilter.Nearest,
+                MipFilter = RD.SamplerFilter.Nearest,
+                RepeatU = RD.SamplerRepeatMode.ClampToEdge, RepeatV = RD.SamplerRepeatMode.ClampToEdge,
+                RepeatW = RD.SamplerRepeatMode.ClampToEdge, MinLod = 0, MaxLod = 0, EnableCompare = false,
+            };
+            _artMaskSampler = _rd.SamplerCreate(sampler); Require(_artMaskSampler, "window-art sampler");
+            _artMaskVersion = artMask.IsEmpty ? 0 : version;
+            return;
+        }
+        if (artMask.IsEmpty || version == _artMaskVersion) return;
+        if (_rd.TextureUpdate(_artMask, 0, artMask.ToArray()) != Error.Ok)
+            throw new InvalidOperationException("Structural lamp window-art mask update failed.");
+        _artMaskVersion = version;
+    }
+
+    private static byte[] OpaqueMask()
+    {
+        var opaque = new byte[ArtMaskAtlas.Size * ArtMaskAtlas.Size];
+        Array.Fill(opaque, (byte)255);
+        return opaque;
     }
 
     private void UploadParameters(PhysicalWorldSnapshot snapshot, in PhysicalLampProjection p, bool bypass)
@@ -161,8 +222,10 @@ internal sealed class StructuralLampDepthRd : IDisposable
         if (_set.IsValid && _rd.UniformSetIsValid(_set)) return;
         using var vertices = new RDUniform { UniformType = RD.UniformType.StorageBuffer, Binding = 0 };
         using var parameters = new RDUniform { UniformType = RD.UniformType.StorageBuffer, Binding = 1 };
+        using var artMask = new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 2 };
         vertices.AddId(_vertices); parameters.AddId(_parameters);
-        _set = _rd.UniformSetCreate(new Godot.Collections.Array<RDUniform> { vertices, parameters }, _shader, 0);
+        artMask.AddId(_artMaskSampler); artMask.AddId(_artMask);
+        _set = _rd.UniformSetCreate(new Godot.Collections.Array<RDUniform> { vertices, parameters, artMask }, _shader, 0);
         Require(_set, "set");
     }
 
@@ -193,8 +256,10 @@ internal sealed class StructuralLampDepthRd : IDisposable
         {
             FreeSet(); Free(ref _pipeline); Free(ref _framebuffer); Free(ref _depth);
             Free(ref _vertices); Free(ref _parameters); Free(ref _shader);
+            Free(ref _artMask); Free(ref _artMaskSampler);
         }
         _rd = null; _resolution = _vertexCount = 0; _vertexCapacity = _parameterCapacity = 0;
+        _artMaskVersion = 0;
         _uploaded = _covered = null; _hasDraw = false; KnownReceiverCellCount = 0;
         _known = Array.Empty<uint>(); _vertexUpload = _parameterUpload = Array.Empty<byte>();
     }
@@ -213,9 +278,15 @@ internal sealed class StructuralLampDepthRd : IDisposable
         layout(set=0,binding=0,std430) readonly buffer Vertices { vec4 vertices[]; };
         layout(location=0) flat out int face;
         layout(location=1) out vec3 metric_position;
+        layout(location=2) flat out int art_cell;
+        layout(location=3) out vec2 art_uv;
         void main() {
             face=gl_InstanceIndex;
-            vec3 p=vertices[gl_VertexIndex].xyz;
+            vec4 pv=vertices[gl_VertexIndex*2];
+            vec4 au=vertices[gl_VertexIndex*2+1];
+            art_cell=int(au.z+0.5);
+            art_uv=au.xy;
+            vec3 p=pv.xyz;
             p.xy-=physical_lamp.origin.xy;
             p-=physical_lamp.lamp.xyz; p.z*=0.12856487;
             metric_position=p;
@@ -227,13 +298,24 @@ internal sealed class StructuralLampDepthRd : IDisposable
         }
         """;
     private const string FragmentGlsl = "#version 450\n" + BasisGlsl + "\n" + ParameterGlsl + "\n" + """
+        layout(set=0,binding=2) uniform sampler2D art_mask;
         layout(location=0) flat in int face;
         layout(location=1) in vec3 metric_position;
+        layout(location=2) flat in int art_cell;
+        layout(location=3) in vec2 art_uv;
         void main() {
             // Each instance owns one atlas rectangle. Hardware clips near/far;
             // this exact rectangle clip prevents a wide triangle spilling into another face.
             vec2 low=vec2(face%3,face/3)*physical_lamp.info.x;
             if(any(lessThan(gl_FragCoord.xy,low)) || any(greaterThanEqual(gl_FragCoord.xy,low+physical_lamp.info.x))) discard;
+            // PORT DEVIATION (GUO): a window/door face carries its native art cell.
+            // A transparent native texel is a real opening: discard it so the depth
+            // raster holds the aperture exactly, and light crosses only that hole.
+            if(art_cell>=0) {
+                vec2 uv=clamp(art_uv,vec2(0.0),vec2(0.999));
+                vec2 atlas=(vec2(float(art_cell%16),float(art_cell/16))+uv)*0.0625;
+                if(textureLod(art_mask,atlas,0.0).r<0.5) discard;
+            }
             gl_FragDepth=clamp(dot(forward_axes[face],metric_position)/physical_lamp.info.z,0.0,1.0);
         }
         """;

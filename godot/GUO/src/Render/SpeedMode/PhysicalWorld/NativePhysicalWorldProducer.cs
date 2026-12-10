@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using N2 = System.Numerics.Vector2;
 using N3 = System.Numerics.Vector3;
 using System.Runtime.InteropServices;
 using GUO.Assets;
@@ -298,8 +299,14 @@ internal static class NativePhysicalWorldProducer
             // An arrow slit is flagged Window but is solid masonry: it goes on to the
             // art-qualified wall recipe (and stays unknown if its art fails it).
             bool slit = tile.IsWindow && !LightOpenings.TransmitsLight(source.Graphic, true);
-            if (slit) Hash(source.Graphic);
-            if ((tile.IsWindow && !slit) || tile.IsTransparent || tile.IsTranslucent)
+            if (tile.IsWindow) Hash(source.Graphic);
+            // PORT DEVIATION (GUO): a window or doorway is a wall face with an
+            // opening in its art, not absent structure. It is emitted with its
+            // native art cell so the 3D depth passes discard the transparent
+            // opening pixel by pixel; light then crosses exactly the aperture,
+            // inside and outside, instead of the whole tile or nothing.
+            bool aperture = tile.IsDoor || (tile.IsWindow && !slit);
+            if (tile.IsTransparent || tile.IsTranslucent)
             { Unknown(source, PhysicalUnknownReason.OpticalOpening); return; }
             if (tile.IsRoof)
             {
@@ -320,8 +327,8 @@ internal static class NativePhysicalWorldProducer
                 PhysicalArtRecipe art = Recipe(source.Graphic);
                 if (tile.Height == 0 || art.Faces.Count == 0)
                 { Unknown(source, PhysicalUnknownReason.UnsupportedWall); return; }
-                bool emitted = EmitWallFace(source, art, art.Faces.First);
-                if (art.Faces.Count == 2) emitted &= EmitWallFace(source, art, art.Faces.Second);
+                bool emitted = EmitWallFace(source, art, art.Faces.First, aperture);
+                if (art.Faces.Count == 2) emitted &= EmitWallFace(source, art, art.Faces.Second, aperture);
                 if (!emitted) Unknown(source, PhysicalUnknownReason.OpticalOpening);
                 return;
             }
@@ -354,17 +361,56 @@ internal static class NativePhysicalWorldProducer
             return matches > 0;
         }
 
-        private bool EmitWallFace(Source source, PhysicalArtRecipe art, WallFaces.Face face)
+        private bool EmitWallFace(Source source, PhysicalArtRecipe art, WallFaces.Face face, bool opening)
         {
             // Recover the actual face endpoints from the fitted art-column interval, rather
             // than silently extending a short post or half-wall across the complete tile.
             if (!PhysicalReceiverRecipe.WallSpan(art, face, out float lo, out float hi)
-                || !art.FullWall(face, lo, hi, source.Tile.Height)) return false;
+                || !art.FullWall(face, lo, hi, source.Tile.Height, opening)) return false;
             N3 a = face.AlongX ? new(source.X + lo, source.Y + face.Offset, source.Z) : new(source.X + face.Offset, source.Y + lo, source.Z);
             N3 b = face.AlongX ? new(source.X + hi, source.Y + face.Offset, source.Z) : new(source.X + face.Offset, source.Y + hi, source.Z);
-            Quad(a, b, b + new N3(0, 0, source.Tile.Height), a + new N3(0, 0, source.Tile.Height),
-                source.Owner, PhysicalMaterial.OpaqueStructure, PhysicalProvenance.ArtQualifiedWall, source.Graphic);
+            N3 up = new(0, 0, source.Tile.Height);
+            // PORT DEVIATION (GUO): an aperture (window/door) face carries its
+            // native art cell and every corner's art UV. Plain walls stay solid
+            // planes: their transparent panel seams are not real openings.
+            int mask = opening ? ArtMaskAtlas.CellFor(source.Graphic) : -1;
+            // PORT DEVIATION (GUO): window-art verification dump (GUO_ARTMASK_DUMP=1).
+            if (mask >= 0 && System.Environment.GetEnvironmentVariable("GUO_ARTMASK_DUMP") == "1")
+            {
+                int transparent = 0, samples = 0;
+                ReadOnlySpan<byte> atlas = ArtMaskAtlas.Published.Span;
+                int cx = mask % ArtMaskAtlas.CellsPerRow, cy = mask / ArtMaskAtlas.CellsPerRow;
+                for (int j = 1; j <= 8; j++)
+                for (int i = 1; i <= 8; i++)
+                {
+                    float u = i / 9f, v = j / 9f;
+                    float au = (cx + Math.Clamp(u, 0, .999f)) * (1f / ArtMaskAtlas.CellsPerRow);
+                    float av = (cy + Math.Clamp(v, 0, .999f)) * (1f / ArtMaskAtlas.CellsPerRow);
+                    int px = Math.Clamp((int)(au * ArtMaskAtlas.Size), 0, ArtMaskAtlas.Size - 1);
+                    int py = Math.Clamp((int)(av * ArtMaskAtlas.Size), 0, ArtMaskAtlas.Size - 1);
+                    samples++;
+                    if (atlas[py * ArtMaskAtlas.Size + px] == 0) transparent++;
+                }
+                GUO.Utility.Logging.Log.Info($"[aperture] graphic=0x{source.Graphic:X4} tile={source.X},{source.Y} z={source.Z} " +
+                    $"alongX={face.AlongX} offset={face.Offset:0.000} lo={lo:0.00} hi={hi:0.00} h={source.Tile.Height} cell={mask} " +
+                    $"hole={transparent}/{samples}");
+            }
+            N2 uvA = ArtUv(art, face, lo, 0), uvB = ArtUv(art, face, hi, 0);
+            N2 uvC = ArtUv(art, face, hi, source.Tile.Height), uvD = ArtUv(art, face, lo, source.Tile.Height);
+            Quad(a, b, b + up, a + up,
+                source.Owner, PhysicalMaterial.OpaqueStructure, PhysicalProvenance.ArtQualifiedWall, source.Graphic,
+                mask, uvA, uvB, uvC, uvD);
             return true;
+        }
+
+        // Exact inverse of PhysicalArtRecipe's native wall pixel mapping, so the
+        // depth pass discards the same texels the 2D receivers light.
+        private static N2 ArtUv(PhysicalArtRecipe art, WallFaces.Face face, float along, float localZ)
+        {
+            float difference = face.AlongX ? along - face.Offset : face.Offset - along;
+            float column = (art.Width >> 1) + 22f * difference;
+            float row = art.Height - 44 + 22f * (along + face.Offset) - 4f * localZ;
+            return new N2(column / art.Width, row / art.Height);
         }
 
         private PhysicalArtRecipe Recipe(ushort graphic)
@@ -384,10 +430,11 @@ internal static class NativePhysicalWorldProducer
         }
 
         private void Quad(N3 a, N3 b, N3 c, N3 d, PhysicalOwnerKey owner,
-            PhysicalMaterial material, PhysicalProvenance provenance, ushort graphic)
+            PhysicalMaterial material, PhysicalProvenance provenance, ushort graphic,
+            int maskCell = -1, N2 uvA = default, N2 uvB = default, N2 uvC = default, N2 uvD = default)
         {
-            _builder.AddTriangle(new PhysicalTriangle(a, b, c, owner, material, provenance, graphic));
-            _builder.AddTriangle(new PhysicalTriangle(a, c, d, owner, material, provenance, graphic));
+            _builder.AddTriangle(new PhysicalTriangle(a, b, c, owner, material, provenance, graphic, maskCell, uvA, uvB, uvC));
+            _builder.AddTriangle(new PhysicalTriangle(a, c, d, owner, material, provenance, graphic, maskCell, uvA, uvC, uvD));
         }
 
         private void MarkBlock(int bx, int by, PhysicalUnknownReason reason)

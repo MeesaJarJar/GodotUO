@@ -42,6 +42,28 @@ public partial class StructuralLampProbe : Node
         b.AddTriangle(new PhysicalTriangle(a, d, e, key, PhysicalMaterial.OpaqueStructure, PhysicalProvenance.ArtQualifiedWall));
     }
 
+    // One wall face carrying a synthetic window-art cell: corners map the quad
+    // rectangle onto art UV (0,0)-(1,0)-(1,1)-(0,1).
+    private static void Aperture(PhysicalWorldBuilder b, N3 a, N3 c, N3 d, N3 e, int maskCell)
+    {
+        var key = new PhysicalOwnerKey(PhysicalSourceKind.Item, 900);
+        b.AddTriangle(new PhysicalTriangle(a, c, d, key, PhysicalMaterial.OpaqueStructure,
+            PhysicalProvenance.ArtQualifiedWall, 0, maskCell, new N2(0, 0), new N2(1, 0), new N2(1, 1)));
+        b.AddTriangle(new PhysicalTriangle(a, d, e, key, PhysicalMaterial.OpaqueStructure,
+            PhysicalProvenance.ArtQualifiedWall, 0, maskCell, new N2(0, 0), new N2(1, 1), new N2(0, 1)));
+    }
+
+    // Cell 0 = opaque except a transparent middle square, which is the window.
+    private static byte[] WindowMask()
+    {
+        var mask = new byte[ArtMaskAtlas.Size * ArtMaskAtlas.Size];
+        Array.Fill(mask, (byte)255);
+        for (int y = ArtMaskAtlas.CellSize / 4; y < ArtMaskAtlas.CellSize * 3 / 4; y++)
+        for (int x = ArtMaskAtlas.CellSize / 4; x < ArtMaskAtlas.CellSize * 3 / 4; x++)
+            mask[y * ArtMaskAtlas.Size + x] = 0;
+        return mask;
+    }
+
     private static void Wall(PhysicalWorldBuilder b, float x, float bottom, float top, ulong owner = 1)
         => Quad(b, new(x, -2, bottom), new(x, 2, bottom), new(x, 2, top), new(x, -2, top), owner);
     private static N3 Native(N3 metric) => new(metric.X, metric.Y, metric.Z / PhysicalLampProjection.ZScale);
@@ -110,6 +132,19 @@ public partial class StructuralLampProbe : Node
             p = PhysicalLampProjection.Create(closed, lamp with { Position = new N3(3, 0, 5) }, N2.Zero, 0);
             Sample(Draw(rd, pass, closed, p), closed, p, new N3(4, 0, 5), false, "wall-behind-point-source-does-not-block");
 
+            // PORT DEVIATION (GUO): the lamp depth raster honours the native
+            // window-art alpha: a transparent texel is a real opening, an opaque
+            // texel still blocks. This is the 3-D replacement for the polar mask.
+            var aperture = Builder();
+            Aperture(aperture, new(2, -2, 0), new(2, 2, 0), new(2, 2, 20), new(2, -2, 20), 0);
+            var apertureSnapshot = aperture.Seal();
+            lamp = new ShadowLamp(new N3(0, 0, 10), 7, 104);
+            p = PhysicalLampProjection.Create(apertureSnapshot, lamp, N2.Zero, 2);
+            byte[] apertureDepth = Draw(rd, pass, apertureSnapshot, p, WindowMask());
+            Check(!Blocked(apertureDepth, p, new N3(4, 0, 10)), "window opening transmits the lamp");
+            Check(Blocked(apertureDepth, p, new N3(4, 0, -6)), "window wall below the opening still blocks");
+            Check(Blocked(apertureDepth, p, new N3(4, 0, 26)), "window wall above the opening still blocks");
+
             var unknown = Builder(); unknown.MarkUnknown(1, 0, PhysicalUnknownReason.UnsupportedStructure);
             var unknownSnapshot = unknown.Seal();
             p = PhysicalLampProjection.Create(unknownSnapshot, lamp, N2.Zero, 4);
@@ -145,13 +180,25 @@ public partial class StructuralLampProbe : Node
         }
     }
 
-    private byte[] Draw(RenderingDevice rd, StructuralLampDepthRd pass, PhysicalWorldSnapshot snapshot, PhysicalLampProjection p)
+    private byte[] Draw(RenderingDevice rd, StructuralLampDepthRd pass, PhysicalWorldSnapshot snapshot, PhysicalLampProjection p,
+        byte[] mask = null)
     {
-        pass.Render(rd, snapshot, p); rd.Submit(); rd.Sync();
+        pass.Render(rd, snapshot, p, mask ?? Array.Empty<byte>(), mask == null ? 0UL : 1UL); rd.Submit(); rd.Sync();
         Check(pass.Ready && pass.SnapshotKey == snapshot.Key, "GPU pass publishes correct immutable snapshot");
         byte[] bytes = rd.TextureGetData(pass.DepthRid, 0);
         Check(bytes.Length == p.FaceResolution*p.FaceResolution*6*4, "actual D32 six-face atlas readback size");
         return bytes;
+    }
+
+    // Raw depth witness at a receiver, with no oracle: used by the art-aperture case.
+    private bool Blocked(byte[] bytes, PhysicalLampProjection p, N3 receiver)
+    {
+        Check(p.TryProject(receiver, out _, out N2 uv, out float receiverDepth), "aperture receiver projects");
+        int width = p.FaceResolution*3, height = p.FaceResolution*2;
+        int px = Math.Clamp((int)MathF.Floor(uv.X*width), 0, width-1);
+        int py = Math.Clamp((int)MathF.Floor(uv.Y*height), 0, height-1);
+        float actual = BitConverter.ToSingle(bytes, (py*width+px)*4);
+        return actual < receiverDepth-p.Bias/p.Far;
     }
 
     private void Sample(byte[] bytes, PhysicalWorldSnapshot snapshot, PhysicalLampProjection p,

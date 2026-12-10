@@ -21,15 +21,6 @@ internal sealed class WallShadowGrid
     public int Height { get; private set; }
     internal ulong Version { get; private set; }
     private float[] _cells = Array.Empty<float>();
-    // PORT DEVIATION (GUO): a 1024x1024 R8 atlas of wall-art silhouettes, 64x64
-    // cells, so the polar ray can test the actual art at a wall crossing. A
-    // window or doorway is transparent in that art and transmits.
-    public const int MaskCell=64, MaskRow=16, MaskPixels=MaskRow*MaskCell;
-    private readonly Dictionary<ushort,int> _maskCells=new();
-    private readonly byte[] _maskBytes=new byte[MaskPixels*MaskPixels];
-    private int _maskCount;
-    public byte[] MaskBytes => _maskBytes;
-    public ulong MaskVersion { get; private set; }
     public ReadOnlySpan<byte> Bytes => MemoryMarshal.AsBytes(_cells.AsSpan());
     public const float NoBlock = -32768;
 
@@ -39,16 +30,11 @@ internal sealed class WallShadowGrid
             throw new ArgumentOutOfRangeException(nameof(width),"Wall grid must fit 512 by 512 tiles.");
         OriginX=x; OriginY=y; Width=width; Height=height;
         Version++;
-        int size=checked(width*height*12);
+        int size=checked(width*height*8);
         if (_cells.Length != size) _cells=new float[size];
         Array.Clear(_cells);
         for (int i=0; i<width*height; i++)
         { _cells[i*4]=NoBlock; _cells[i*4+1]=NoBlock; _cells[i*4+3]=NoBlock; }
-        // Layer 2: per-tile wall aperture masks (x X-cell, y X-base Z, z Y-cell, w Y-base Z).
-        int l2=2*width*height*4;
-        for (int i=0; i<width*height; i++)
-        { _cells[l2+i*4]=-1; _cells[l2+i*4+1]=0; _cells[l2+i*4+2]=-1; _cells[l2+i*4+3]=0; }
-        _maskCells.Clear(); _maskCount=0; Array.Clear(_maskBytes); MaskVersion++;
     }
 
     private int Index(int x,int y) => x<OriginX || y<OriginY || x>=OriginX+Width || y>=OriginY+Height
@@ -97,7 +83,7 @@ internal sealed class WallShadowGrid
         return foliageOnTile ? "foliage-on-tile" : null;
     }
 
-    public void AddEdge(int x,int y,bool alongX,float offset,float top,int baseZ=0,int maskCell=-1)
+    public void AddEdge(int x,int y,bool alongX,float offset,float top)
     {
         int i=Index(x,y);
         if (i<0 || !float.IsFinite(offset) || !float.IsFinite(top)) return;
@@ -105,42 +91,12 @@ internal sealed class WallShadowGrid
         if (top<=_cells[i+channel]) return;
         _cells[i+channel]=top;
         _cells[alongX ? i+2 : Width*Height*4+i]=Math.Clamp(offset,0,1);
-        int l2=2*Width*Height*4+i;
-        if (alongX) { _cells[l2]=maskCell; _cells[l2+1]=baseZ; }
-        else { _cells[l2+2]=maskCell; _cells[l2+3]=baseZ; }
         Version++;
     }
 
-    // PORT DEVIATION (GUO): the atlas cell holding this wall graphic's silhouette.
-    // Rasterized from the art alpha; 0 = transparent, 255 = opaque.
-    public int CellFor(ushort graphic)
-    {
-        if (_maskCells.TryGetValue(graphic,out int cell)) return cell;
-        if (_maskCount>=MaskRow*MaskRow) return -1;
-        cell=_maskCount++; _maskCells[graphic]=cell;
-        var arts=Client.Game?.UO?.FileManager?.Arts;
-        if (arts==null) return cell;
-        try
-        {
-            var art=arts.GetArt((uint)(graphic+GUO.Assets.ArtLoader.MAX_LAND_DATA_INDEX_COUNT));
-            if (art.Width<=0 || art.Height<=0 || art.Pixels.Length<art.Width*art.Height) return cell;
-            int cx=cell%MaskRow, cy=cell/MaskRow;
-            for (int py=0; py<MaskCell; py++)
-            {
-                int sy=Math.Min(art.Height-1,py*art.Height/MaskCell);
-                int row=((cy*MaskCell)+py)*MaskPixels+cx*MaskCell;
-                for (int px=0; px<MaskCell; px++)
-                {
-                    int sx=Math.Min(art.Width-1,px*art.Width/MaskCell);
-                    _maskBytes[row+px]=art.Pixels[sy*art.Width+sx]!=0 ? (byte)255 : (byte)0;
-                }
-            }
-            MaskVersion++;
-        }
-        catch (Exception) { }
-        return cell;
-    }
-
+    // PORT DEVIATION (GUO): an actual opening transmits; a plain wall's art has
+    // transparent panel seams and margins, which are not openings. Aperture
+    // silhouettes live in ArtMaskAtlas and the physical depth passes.
     internal (float Solid,float Horizontal,float OffsetY,float Vertical,float OffsetX) Cell(int x,int y)
     {
         int i=Index(x,y);

@@ -3,6 +3,8 @@
 using System;
 using System.Runtime.InteropServices;
 using Godot;
+using N2 = System.Numerics.Vector2;
+using N3 = System.Numerics.Vector3;
 using N4 = System.Numerics.Vector4;
 using RD = Godot.RenderingDevice;
 
@@ -17,9 +19,12 @@ namespace GUO.Renderer.SpeedMode.PhysicalWorld;
 internal sealed class StructuralSunDepthRd : IDisposable
 {
     internal const int ParameterHeaderBytes = 128;
-    private const int VertexBytes = 16;
+    // One stream position plus one art UV/cell word per vertex (std430 vec4s).
+    private const int VertexBytes = 32;
     private RD _rd;
     private Rid _shader, _pipeline, _depth, _framebuffer, _vertices, _parameters, _set;
+    private Rid _artMask, _artMaskSampler;
+    private ulong _artMaskVersion;
     private uint _vertexCapacity, _parameterCapacity;
     private int _resolution, _vertexCount;
     private byte[] _vertexUpload = Array.Empty<byte>(), _parameterUpload = Array.Empty<byte>();
@@ -44,7 +49,8 @@ internal sealed class StructuralSunDepthRd : IDisposable
     internal static bool ProbeBypass;
 #endif
 
-    internal void Render(RD device, PhysicalWorldSnapshot snapshot, in PhysicalSunProjection projection)
+    internal void Render(RD device, PhysicalWorldSnapshot snapshot, in PhysicalSunProjection projection,
+        ReadOnlySpan<byte> artMask = default, ulong artMaskVersion = 0)
     {
         Ready = false;
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -61,6 +67,7 @@ internal sealed class StructuralSunDepthRd : IDisposable
                 || _coveredProjection.ReceiverMinZ != projection.ReceiverMinZ
                 || _coveredProjection.CasterCeiling != projection.CasterCeiling;
             if (geometryChanged) UploadGeometry(snapshot);
+            EnsureArtMask(artMask, artMaskVersion);
             if (coverageChanged)
             {
                 int cells = checked(snapshot.Bounds.Width * snapshot.Bounds.Height);
@@ -144,13 +151,64 @@ internal sealed class StructuralSunDepthRd : IDisposable
         foreach (ref readonly PhysicalTriangle triangle in triangles)
         {
             if ((triangle.Material & PhysicalMaterial.BlocksSun) == 0) continue;
-            vertices[index++] = new N4(triangle.A, 1);
-            vertices[index++] = new N4(triangle.B, 1);
-            vertices[index++] = new N4(triangle.C, 1);
+            // PORT DEVIATION (GUO): art cell + native UV ride with the vertex so
+            // the sun depth raster holds a window's opening, pixel for pixel.
+            Push(vertices, ref index, triangle.A, triangle.UvA, triangle.MaskCell);
+            Push(vertices, ref index, triangle.B, triangle.UvB, triangle.MaskCell);
+            Push(vertices, ref index, triangle.C, triangle.UvC, triangle.MaskCell);
         }
         if (byteCount != 0 && _rd.BufferUpdate(_vertices, 0, (uint)byteCount, _vertexUpload.AsSpan(0, byteCount)) != Error.Ok)
             throw new InvalidOperationException("Structural sun geometry upload failed.");
         _vertexCount = count; _uploadedSnapshot = snapshot; GeometryUploads++;
+    }
+
+    private static void Push(Span<N4> vertices, ref int index, N3 position, N2 uv, int maskCell)
+    {
+        vertices[index++] = new N4(position, 1);
+        vertices[index++] = new N4(uv.X, uv.Y, maskCell, 0);
+    }
+
+    // The published atlas is game-thread data; the render thread only uploads it
+    // when its version moves. An empty span means "no window art in this frame".
+    private void EnsureArtMask(ReadOnlySpan<byte> artMask, ulong version)
+    {
+        if (!_artMask.IsValid)
+        {
+            var usage = RD.TextureUsageBits.SamplingBit | RD.TextureUsageBits.CanUpdateBit;
+            if (!_rd.TextureIsFormatSupportedForUsage(RD.DataFormat.R8Unorm, usage))
+                throw new NotSupportedException("Structural sun requires a sampleable R8 window-art mask.");
+            using var format = new RDTextureFormat
+            {
+                Width = (uint)ArtMaskAtlas.Size, Height = (uint)ArtMaskAtlas.Size, Depth = 1,
+                ArrayLayers = 1, Mipmaps = 1, TextureType = RD.TextureType.Type2D,
+                Samples = RD.TextureSamples.Samples1, Format = RD.DataFormat.R8Unorm, UsageBits = usage
+            };
+            using var view = new RDTextureView();
+            _artMask = _rd.TextureCreate(format, view,
+                new Godot.Collections.Array<byte[]> { artMask.IsEmpty ? OpaqueMask() : artMask.ToArray() });
+            Require(_artMask, "window-art mask");
+            using var sampler = new RDSamplerState
+            {
+                MagFilter = RD.SamplerFilter.Nearest, MinFilter = RD.SamplerFilter.Nearest,
+                MipFilter = RD.SamplerFilter.Nearest,
+                RepeatU = RD.SamplerRepeatMode.ClampToEdge, RepeatV = RD.SamplerRepeatMode.ClampToEdge,
+                RepeatW = RD.SamplerRepeatMode.ClampToEdge, MinLod = 0, MaxLod = 0, EnableCompare = false,
+            };
+            _artMaskSampler = _rd.SamplerCreate(sampler); Require(_artMaskSampler, "window-art sampler");
+            _artMaskVersion = artMask.IsEmpty ? 0 : version;
+            return;
+        }
+        if (artMask.IsEmpty || version == _artMaskVersion) return;
+        if (_rd.TextureUpdate(_artMask, 0, artMask.ToArray()) != Error.Ok)
+            throw new InvalidOperationException("Structural sun window-art mask update failed.");
+        _artMaskVersion = version;
+    }
+
+    private static byte[] OpaqueMask()
+    {
+        var opaque = new byte[ArtMaskAtlas.Size * ArtMaskAtlas.Size];
+        Array.Fill(opaque, (byte)255);
+        return opaque;
     }
 
     private void UploadParameters(PhysicalWorldSnapshot snapshot, in PhysicalSunProjection p, bool bypass)
@@ -190,8 +248,10 @@ internal sealed class StructuralSunDepthRd : IDisposable
         if (_set.IsValid && _rd.UniformSetIsValid(_set)) return;
         using var vertices = new RDUniform { UniformType = RD.UniformType.StorageBuffer, Binding = 0 };
         using var parameters = new RDUniform { UniformType = RD.UniformType.StorageBuffer, Binding = 1 };
+        using var artMask = new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 2 };
         vertices.AddId(_vertices); parameters.AddId(_parameters);
-        _set = _rd.UniformSetCreate(new Godot.Collections.Array<RDUniform> { vertices, parameters }, _shader, 0);
+        artMask.AddId(_artMaskSampler); artMask.AddId(_artMask);
+        _set = _rd.UniformSetCreate(new Godot.Collections.Array<RDUniform> { vertices, parameters, artMask }, _shader, 0);
         Require(_set, "uniform set");
     }
 
@@ -232,9 +292,10 @@ internal sealed class StructuralSunDepthRd : IDisposable
         {
             FreeSet(); Free(ref _pipeline); Free(ref _framebuffer); Free(ref _depth);
             Free(ref _vertices); Free(ref _parameters); Free(ref _shader);
+            Free(ref _artMask); Free(ref _artMaskSampler);
         }
         _rd = null; _resolution = _vertexCount = 0;
-        _vertexCapacity = _parameterCapacity = 0;
+        _vertexCapacity = _parameterCapacity = 0; _artMaskVersion = 0;
         _uploadedSnapshot = _coveredSnapshot = null; _hasDraw = false;
         KnownReceiverCellCount = UnknownReceiverCellCount = 0;
         _vertexUpload = _parameterUpload = Array.Empty<byte>(); _known = Array.Empty<uint>();
@@ -247,8 +308,13 @@ internal sealed class StructuralSunDepthRd : IDisposable
             vec4 row_u; vec4 row_v; vec4 row_depth; vec4 bounds;
             vec4 info; vec4 sun; vec4 domain; vec4 origin; uint known[];
         } physical;
+        layout(location=0) flat out int art_cell;
+        layout(location=1) out vec2 art_uv;
         void main() {
-            vec4 p=vertices[gl_VertexIndex];
+            vec4 p=vertices[gl_VertexIndex*2];
+            vec4 au=vertices[gl_VertexIndex*2+1];
+            art_cell=int(au.z+0.5);
+            art_uv=au.xy;
             p.xy-=physical.origin.xy;
             vec3 q=vec3(dot(physical.row_u,p),dot(physical.row_v,p),dot(physical.row_depth,p));
             gl_Position=vec4(q.xy*2.0-1.0,q.z,1.0);
@@ -256,6 +322,17 @@ internal sealed class StructuralSunDepthRd : IDisposable
         """;
     private const string FragmentGlsl = """
         #version 450
-        void main() { }
+        layout(set=0,binding=2) uniform sampler2D art_mask;
+        layout(location=0) flat in int art_cell;
+        layout(location=1) in vec2 art_uv;
+        void main() {
+            // PORT DEVIATION (GUO): a window's transparent native texel is a real
+            // opening in the sun depth raster, so daylight crosses the aperture.
+            if(art_cell>=0) {
+                vec2 uv=clamp(art_uv,vec2(0.0),vec2(0.999));
+                vec2 atlas=(vec2(float(art_cell%16),float(art_cell/16))+uv)*0.0625;
+                if(textureLod(art_mask,atlas,0.0).r<0.5) discard;
+            }
+        }
         """;
 }

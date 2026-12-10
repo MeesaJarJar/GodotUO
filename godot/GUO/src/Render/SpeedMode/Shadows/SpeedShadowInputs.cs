@@ -34,6 +34,9 @@ internal sealed class SpeedShadowInputs
     // PORT DEVIATION (GUO): sun god-ray shape controls from the profile.
     internal float ShaftStrength=1f, ShaftLength=1f, ShaftDecay=1f;
     internal PhysicalWorldSnapshot PhysicalWorld;
+    // Game-thread copy of the shared window-art atlas for the 3D depth passes.
+    internal ReadOnlyMemory<byte> WallMask;
+    internal ulong WallMaskVersion;
     internal PhysicalSunProjection PhysicalSun;
     internal StructuralSunDepthRd StructuralSun { get; private set; }
     internal PhysicalLampProjection PhysicalLamp;
@@ -82,7 +85,7 @@ internal sealed class SpeedShadowInputs
                 int offer=_selected[s];
                 var projection=PhysicalLampProjection.Create(PhysicalWorld,Lamps[offer],new N2(frame.Origin.X,frame.Origin.Y),offer);
                 _lamp3d[s]??=new StructuralLampDepthRd();
-                _lamp3d[s].Render(rd,PhysicalWorld,projection);
+                _lamp3d[s].Render(rd,PhysicalWorld,projection,WallMask.Span,WallMaskVersion);
                 if(_lamp3d[s].DepthRid.IsValid) {
                     frame.Lights[offer].LampDepth3d=_lamp3d[s].DepthRid;
                     frame.Lights[offer].LampParams3d=_lamp3d[s].ParametersRid;
@@ -101,7 +104,7 @@ internal sealed class SpeedShadowInputs
         }
         if(SunEnabled && PhysicalWorld!=null && PhysicalSun.Strength>0) {
             StructuralSun??=new StructuralSunDepthRd();
-            StructuralSun.Render(rd,PhysicalWorld,PhysicalSun);
+            StructuralSun.Render(rd,PhysicalWorld,PhysicalSun,WallMask.Span,WallMaskVersion);
             frame.StructuralSunDepth=StructuralSun.DepthRid;
             frame.StructuralSunParameters=StructuralSun.ParametersRid;
         }

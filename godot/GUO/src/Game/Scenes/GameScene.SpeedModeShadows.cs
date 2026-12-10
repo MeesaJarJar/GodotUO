@@ -133,14 +133,10 @@ internal partial class GameScene
                     WallFaces faces=data.IsWall ? WallFaces.For(o.Graphic) : default;
                     if(faces.Count==0) inputs.Grid.AddBlocker(o.X,o.Y,o.Z+data.Height,flags,data.Height,data.Name,foliage);
                     else {
-                        // PORT DEVIATION (GUO): only an actual opening transmits. A
-                        // plain wall's art has transparent panel seams and margins;
-                        // masking those let the polar fan shine through them as
-                        // radiating stripes when a lamp was pressed to the wall.
-                        bool aperture=data.IsWindow || data.IsDoor;
-                        int maskCell=aperture ? inputs.Grid.CellFor(o.Graphic) : -1;
-                        inputs.Grid.AddEdge(o.X,o.Y,faces.First.AlongX,faces.First.Offset,o.Z+data.Height,o.Z,maskCell);
-                        if(faces.Count>1) inputs.Grid.AddEdge(o.X,o.Y,faces.Second.AlongX,faces.Second.Offset,o.Z+data.Height,o.Z,maskCell);
+                        // PORT DEVIATION (GUO): the art aperture belongs to the
+                        // physical snapshot now; the grid keeps plain wall planes.
+                        inputs.Grid.AddEdge(o.X,o.Y,faces.First.AlongX,faces.First.Offset,o.Z+data.Height);
+                        if(faces.Count>1) inputs.Grid.AddEdge(o.X,o.Y,faces.Second.AlongX,faces.Second.Offset,o.Z+data.Height);
                     }
                 }
             }
@@ -216,6 +212,10 @@ internal partial class GameScene
             if(sun && sky.Strength>0) inputs.PhysicalSun=PhysicalSunProjection.Create(inputs.PhysicalWorld,
                 new N2(frame.Origin.X,frame.Origin.Y),sky.Direction,sky.Length,sky.Strength);
         }
+        // The snapshot's window/door faces own an art cell, so publish the atlas
+        // after the capture: every cell this frame's triangles reference exists.
+        inputs.WallMask=GUO.Renderer.SpeedMode.PhysicalWorld.ArtMaskAtlas.Published;
+        inputs.WallMaskVersion=GUO.Renderer.SpeedMode.PhysicalWorld.ArtMaskAtlas.Version;
         // PORT DEVIATION (GUO): the structural sun (and therefore every sun
         // shadow and shaft) needs a physical world snapshot. Say whether one was
         // produced, once per change, instead of leaving it to guesswork.

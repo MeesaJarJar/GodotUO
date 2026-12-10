@@ -2,6 +2,7 @@
 // GUO-owned: native structural geometry for the optional enhanced lighting route.
 using System;
 using System.Collections.Generic;
+using N2 = System.Numerics.Vector2;
 using N3 = System.Numerics.Vector3;
 
 namespace GUO.Renderer.SpeedMode.PhysicalWorld;
@@ -42,8 +43,13 @@ internal enum PhysicalUnknownReason : ushort
 }
 
 /// <summary>Coordinates are X/Y tiles and native UO Z; no presentation/camera lift.</summary>
+/// <param name="MaskCell">ArtMaskAtlas cell whose native alpha is discarded by the
+/// depth passes, or -1 for an opaque plane.</param>
+/// <param name="UvA">Native art UV per corner (0..1 over the sprite), used with
+/// <paramref name="MaskCell"/> so a window's opening transmits pixel for pixel.</param>
 internal readonly record struct PhysicalTriangle(N3 A, N3 B, N3 C,
-    PhysicalOwnerKey Owner, PhysicalMaterial Material, PhysicalProvenance Provenance, ushort Graphic = 0);
+    PhysicalOwnerKey Owner, PhysicalMaterial Material, PhysicalProvenance Provenance, ushort Graphic = 0,
+    int MaskCell = -1, N2 UvA = default, N2 UvB = default, N2 UvC = default);
 
 internal readonly record struct PhysicalWorldDiagnostics(int NativeBlocks, int NativeStatics,
     int LiveItems, int MultiComponents, int ExcludedDecorative, int UnknownStructures,
