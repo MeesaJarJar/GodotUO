@@ -75,8 +75,14 @@ float lamp_shadow(vec3 relative_position,vec2 normal_xy,bool vertical) {
         // PORT DEVIATION (GUO, adapted from UOHD2D PCSS): penumbra grows a
         // little with the receiver-to-blocker distance, so the 256-direction
         // shadow map's polygon edge reads as a soft shadow instead of a stair.
-        float pen=max(0.001,pc.unused.y*0.1*(1.0+0.12*d));
-        float blocked=smoothstep(blocker.x+0.2,blocker.x+0.2+pen,d);
+        // PORT DEVIATION (GUO): a wall shadow starts at the wall's own line, not
+        // 0.2 tiles past it (that bias left a lit sliver along every base). The
+        // small penumbra floor feathers the texel step instead of stepping hard.
+        float pen=max(0.10,pc.unused.y*0.1*(1.0+0.12*d));
+        // A vertical face keeps the bias so it cannot shadow its own plane;
+        // everything else starts exactly at the blocker.
+        float start=blocker.x+(vertical ? 0.2 : 0.0);
+        float blocked=smoothstep(start,start+pen,d);
         // PORT DEVIATION (GUO): a receiver has to be clearly above the wall top
         // to see over it. The old 0.5-Z window flipped a whole floor tile from
         // shadowed to lit when the tile's own Z differed by a fraction (UO floors

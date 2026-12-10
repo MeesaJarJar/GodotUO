@@ -133,8 +133,9 @@ internal partial class GameScene
                     WallFaces faces=data.IsWall ? WallFaces.For(o.Graphic) : default;
                     if(faces.Count==0) inputs.Grid.AddBlocker(o.X,o.Y,o.Z+data.Height,flags,data.Height,data.Name,foliage);
                     else {
-                        inputs.Grid.AddEdge(o.X,o.Y,faces.First.AlongX,faces.First.Offset,o.Z+data.Height);
-                        if(faces.Count>1) inputs.Grid.AddEdge(o.X,o.Y,faces.Second.AlongX,faces.Second.Offset,o.Z+data.Height);
+                        int maskCell=inputs.Grid.CellFor(o.Graphic);
+                        inputs.Grid.AddEdge(o.X,o.Y,faces.First.AlongX,faces.First.Offset,o.Z+data.Height,o.Z,maskCell);
+                        if(faces.Count>1) inputs.Grid.AddEdge(o.X,o.Y,faces.Second.AlongX,faces.Second.Offset,o.Z+data.Height,o.Z,maskCell);
                     }
                 }
             }

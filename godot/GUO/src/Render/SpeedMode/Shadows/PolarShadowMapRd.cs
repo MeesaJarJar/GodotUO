@@ -11,7 +11,8 @@ namespace GUO.Renderer.SpeedMode.Shadows;
 internal sealed class PolarShadowMapRd : IDisposable
 {
     private RD _rd;
-    private Rid _shader,_pipeline,_atlas,_grid,_lamps,_set;
+    private Rid _shader,_pipeline,_atlas,_grid,_lamps,_set,_mask,_maskSampler;
+    private ulong _maskVersion;
     private int _width,_height;
     private WallShadowGrid _lastGrid;
     private ulong _gridVersion;
@@ -44,13 +45,20 @@ internal sealed class PolarShadowMapRd : IDisposable
                 {
                     int layerBytes=checked(grid.Width*grid.Height*16);
                     if (_rd.TextureUpdate(_grid,0,grid.Bytes[..layerBytes])!=Error.Ok ||
-                        _rd.TextureUpdate(_grid,1,grid.Bytes[layerBytes..])!=Error.Ok)
+                        _rd.TextureUpdate(_grid,1,grid.Bytes[layerBytes..(layerBytes*2)])!=Error.Ok ||
+                        _rd.TextureUpdate(_grid,2,grid.Bytes[(layerBytes*2)..])!=Error.Ok)
                         throw new InvalidOperationException("Wall grid upload failed.");
                     if (_gridSnapshot.Length!=grid.Bytes.Length) _gridSnapshot=new byte[grid.Bytes.Length];
                     grid.Bytes.CopyTo(_gridSnapshot);
                     _uploaded=true; GridUploads++;
                 }
                 _lastGrid=grid; _gridVersion=grid.Version;
+            }
+            if (_maskVersion!=grid.MaskVersion)
+            {
+                if (_rd.TextureUpdate(_mask,0,grid.MaskBytes)!=Error.Ok)
+                    throw new InvalidOperationException("Wall mask upload failed.");
+                _maskVersion=grid.MaskVersion;
             }
             for (int i=0; i<lamps.Length; i++)
             {
@@ -98,17 +106,25 @@ internal sealed class PolarShadowMapRd : IDisposable
             _pipeline=_rd.ComputePipelineCreate(_shader); Require(_pipeline);
             _atlas=CreateTexture(256,128,1,RD.DataFormat.R16G16Sfloat,usage); Require(_atlas);
             _lamps=_rd.StorageBufferCreate(128*16); Require(_lamps);
+            var maskUsage=RD.TextureUsageBits.SamplingBit|RD.TextureUsageBits.CanUpdateBit|RD.TextureUsageBits.CanCopyFromBit;
+            _mask=CreateTexture((uint)WallShadowGrid.MaskPixels,(uint)WallShadowGrid.MaskPixels,1,RD.DataFormat.R8Unorm,maskUsage);
+            Require(_mask);
+            using var sampler=new RDSamplerState { MinFilter=RD.SamplerFilter.Nearest,MagFilter=RD.SamplerFilter.Nearest,
+                RepeatU=RD.SamplerRepeatMode.ClampToEdge,RepeatV=RD.SamplerRepeatMode.ClampToEdge };
+            _maskSampler=_rd.SamplerCreate(sampler); Require(_maskSampler);
         }
         if (_width==grid.Width && _height==grid.Height && _set.IsValid) return;
         Free(ref _set); Free(ref _grid);
-        _grid=CreateTexture((uint)grid.Width,(uint)grid.Height,2,RD.DataFormat.R32G32B32A32Sfloat,
+        _grid=CreateTexture((uint)grid.Width,(uint)grid.Height,3,RD.DataFormat.R32G32B32A32Sfloat,
             RD.TextureUsageBits.StorageBit | RD.TextureUsageBits.CanUpdateBit);
         Require(_grid); _width=grid.Width; _height=grid.Height; _uploaded=false;
         using var lamps=new RDUniform { UniformType=RD.UniformType.StorageBuffer, Binding=0 };
         using var cells=new RDUniform { UniformType=RD.UniformType.Image, Binding=1 };
         using var atlas=new RDUniform { UniformType=RD.UniformType.Image, Binding=2 };
+        using var mask=new RDUniform { UniformType=RD.UniformType.SamplerWithTexture, Binding=3 };
         lamps.AddId(_lamps); cells.AddId(_grid); atlas.AddId(_atlas);
-        _set=_rd.UniformSetCreate(new Godot.Collections.Array<RDUniform> { lamps,cells,atlas },_shader,0);
+        mask.AddId(_maskSampler); mask.AddId(_mask);
+        _set=_rd.UniformSetCreate(new Godot.Collections.Array<RDUniform> { lamps,cells,atlas,mask },_shader,0);
         Require(_set);
     }
 
@@ -127,6 +143,7 @@ internal sealed class PolarShadowMapRd : IDisposable
         LampCount=0; Texture.TextureRdRid=default;
         if (_rd==null) return;
         Free(ref _set); Free(ref _grid); Free(ref _lamps); Free(ref _atlas); Free(ref _pipeline); Free(ref _shader);
+        Free(ref _mask); Free(ref _maskSampler);
         _width=_height=0; _uploaded=false; _lastGrid=null;
         _gridSnapshot=Array.Empty<byte>();
     }
@@ -138,6 +155,14 @@ internal sealed class PolarShadowMapRd : IDisposable
         layout(set=0,binding=0,std430) readonly buffer Lamps { vec4 lamps[]; };
         layout(set=0,binding=1,rgba32f) uniform readonly image2DArray walls;
         layout(set=0,binding=2,rg16f) uniform writeonly image2D polar;
+        // PORT DEVIATION (GUO): wall art silhouettes, 64x64 cells in a 1024 atlas.
+        layout(set=0,binding=3) uniform sampler2D wall_mask;
+        bool opaque_mask(float cell,float u,float v) {
+            if (cell<0.0) return true;
+            float cx=mod(cell,16.0), cy=floor(cell/16.0);
+            ivec2 p=ivec2(vec2(cx,cy)*64.0+vec2(u,1.0-v)*63.0);
+            return texelFetch(wall_mask,p,0).r>0.5;
+        }
         void main() {
             int angle=int(gl_LocalInvocationID.x),row=int(gl_WorkGroupID.y);
             vec4 lamp=lamps[row];
@@ -154,16 +179,27 @@ internal sealed class PolarShadowMapRd : IDisposable
                 if (all(greaterThanEqual(cell,ivec2(0))) && all(lessThan(cell,size))) {
                     vec4 w=imageLoad(walls,ivec3(cell,0));
                     float offX=imageLoad(walls,ivec3(cell,1)).x;
+                    vec4 m=imageLoad(walls,ivec3(cell,2));
                     float nearest=65504.0,z=-32768.0;
                     // The emitter's own solid cell cannot shadow its light.
                     if (w.x>-32768.0 && any(notEqual(cell,start))) { nearest=max(enter,0.0); z=w.x; }
                     if (w.y>-32768.0 && abs(ray.y)>0.000001) {
                         float t=(float(cell.y)+w.z-lamp.y)/ray.y;
-                        if (t>=max(enter,0.001) && t<=leave+0.00001 && t<nearest) { nearest=t; z=w.y; }
+                        if (t>=max(enter,0.001) && t<=leave+0.00001 && t<nearest) {
+                            float u=fract(lamp.x+ray.x*t);
+                            float h=max(1.0,w.y-m.y);
+                            float vv=clamp((lamp.z-m.y)/h,0.0,1.0);
+                            if (opaque_mask(m.x,u,vv)) { nearest=t; z=w.y; }
+                        }
                     }
                     if (w.w>-32768.0 && abs(ray.x)>0.000001) {
                         float t=(float(cell.x)+offX-lamp.x)/ray.x;
-                        if (t>=max(enter,0.001) && t<=leave+0.00001 && t<nearest) { nearest=t; z=w.w; }
+                        if (t>=max(enter,0.001) && t<=leave+0.00001 && t<nearest) {
+                            float u=fract(lamp.y+ray.y*t);
+                            float h=max(1.0,w.w-m.w);
+                            float vv=clamp((lamp.z-m.w)/h,0.0,1.0);
+                            if (opaque_mask(m.z,u,vv)) { nearest=t; z=w.w; }
+                        }
                     }
                     if (nearest<=lamp.w) { hit=nearest; top=z; break; }
                 }
