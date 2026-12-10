@@ -337,7 +337,10 @@ void main() {
     // PORT DEVIATION (GUO): a face is dark when the wall stands between it and
     // the viewer -- the same side lights it, the far side does not. Ambience
     // still reaches it (the ambient pass returns earlier).
-    if(faceBehind) visibility=0.0;
+    // PORT DEVIATION (GUO): a wall face is a 2D sprite: a light touching either
+    // side lights it, as UO always did. What must stay shadowed is the ground
+    // and anything beyond, which the polar map already handles.
+    // if(faceBehind) visibility=0.0;
     // PORT DEVIATION (GUO, adapted from UOHD2D): roof planes are a receiver by
     // distance + facing only. The floor reach grid stops at the wall line, so
     // roofs take the lamp without the ground reach shadow.
@@ -441,8 +444,10 @@ void main() {
     // threshold), and verticalFace lets the shadow apply to a face above the
     // ground lamp.
     vec3 shadow_position=surface.xyz;
-    if(kind==2) shadow_position.y += viewerValid && viewerAbs.y>=wallPlaneCoord ? 0.3 : -0.3;
-    else if(kind==3) shadow_position.x += viewerValid && viewerAbs.x>=wallPlaneCoord ? 0.3 : -0.3;
+    // Sample toward the LIGHT, so a face never shadows itself whichever side
+    // the lamp is on.
+    if(kind==2) shadow_position.y += lightAbs.y>=wallPlaneCoord ? 0.3 : -0.3;
+    else if(kind==3) shadow_position.x += lightAbs.x>=wallPlaneCoord ? 0.3 : -0.3;
     else if(kind==7) { shadow_position.x+=0.35; shadow_position.y+=0.35; }
     float shadow=lamp_shadow(shadow_position-pc.world_radius.xyz,normal_xy,verticalFace);
     // PORT DEVIATION (GUO, adapted from UOHD2D S2d): a light with a polar map
