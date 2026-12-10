@@ -6,6 +6,7 @@ using GUO.Game.GameObjects;
 using GUO.Renderer;
 using GUO.Renderer.Lights;
 using GUO.Renderer.SpeedMode.Shadows;
+using N3=System.Numerics.Vector3;
 
 namespace GUO.Game.Scenes;
 
@@ -50,6 +51,10 @@ internal partial class GameScene
             float top=Math.Min(Math.Min(used.A.Y,used.B.Y),Math.Min(used.C.Y,(used.B+used.C-used.A).Y));
             float height=Math.Max(1,contact.Y-top);
             inputs.Sun.Add(used.Project(contact,direction*length,height,strength,view) with { ReceiverZ=owner.Z });
+            // PORT DEVIATION (GUO): the native sprite silhouette also becomes a
+            // real 3D card in the sun depth pass (trees, foliage, props).
+            if(inputs.Casters.Count<1024)
+                inputs.Casters.Add(SpriteCaster.FromQuad(used,new N3(owner.X,owner.Y,owner.Z),height,true));
             SpeedStaticQuadCount++;
             SpeedStaticShadowObserver?.Invoke(owner,quad,contact,resident);
         }

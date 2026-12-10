@@ -50,7 +50,7 @@ internal partial class GameScene
     {
         SpeedLightFrame f=_speedLights;
         return f==null ? default : new(SpeedLightOfferCount,f.Origin.X,f.Origin.Y,
-            f.Ambient.X,f.Ambient.Y,f.Ambient.Z,f.RoofShare,f.Soften,f.LampShadowAtlas.IsValid);
+            f.Ambient.X,f.Ambient.Y,f.Ambient.Z,f.RoofShare,f.Soften,f.Lamp3dCount>0);
     }
     internal void GetSpeedLightDebugEntries(List<SpeedLightDebugEntry> into)
     {
@@ -296,7 +296,6 @@ internal partial class GameScene
         }
             var frame=_speedLights;
             frame.Batcher=batcher;
-            frame.LampShadowAtlas=frame.SunMask=default;
             frame.StructuralSunDepth=frame.StructuralSunParameters=default; frame.PhysicalWorld=null;
             frame.Lamp3dCount=0;
             frame.ReceiverSurface=default;

@@ -32,7 +32,7 @@ internal sealed partial class OrderedWorldDevice
     private Rid _speedShadowSet,_speedBoundPolar,_speedBoundSun;
     private Rid _speedBoundStructuralDepth,_speedBoundStructuralParameters,_speedEmptyStructuralParameters;
     private Rid _speedBoundLampDepth,_speedBoundLampParameters;
-    private readonly Dictionary<(Rid,Rid,Rid),Rid> _speedMobileSets=new();
+    private readonly Dictionary<(Rid,Rid),Rid> _speedMobileSets=new();
     private Action _speedReleaseInputs;
     private readonly float[] _speedCurves=new float[RealtimeLightEffects.FrameLightCap*36];
     internal Texture2Drd SpeedLightTexture { get; }=new();
@@ -172,10 +172,11 @@ internal sealed partial class OrderedWorldDevice
         return gpu.Set;
     }
 
-    private Rid BindShadowInputsRT(SpeedLightFrame frame,Rid mobile=default,Rid lampDepth=default,Rid lampParameters=default)
+    private Rid BindShadowInputsRT(SpeedLightFrame frame,Rid lampDepth=default,Rid lampParameters=default)
     {
-        Rid polar=frame.LampShadowAtlas.IsValid ? frame.LampShadowAtlas : _surfaceColor;
-        Rid sun=frame.SunMask.IsValid ? frame.SunMask : _surfaceColor;
+        // PORT DEVIATION (GUO): every surface shadow is 3D now (structural sun/
+        // lamp depth + sprite cards). No projected sun, mobile or polar mask is
+        // bound to the light shader.
         Rid structuralDepth=frame.StructuralSunDepth.IsValid ? frame.StructuralSunDepth : _surfaceColor;
         if(!_speedEmptyStructuralParameters.IsValid) {
             // Zero-ready header makes the fallback sampler unreachable in GLSL.
@@ -191,21 +192,17 @@ internal sealed partial class OrderedWorldDevice
             foreach(var set in _speedMobileSets.Values) if(_rd.UniformSetIsValid(set)) _rd.FreeRid(set);
             _speedMobileSets.Clear();
         }
-        _speedBoundPolar=polar; _speedBoundSun=sun;
         _speedBoundStructuralDepth=structuralDepth; _speedBoundStructuralParameters=structuralParameters;
         _speedBoundLampDepth=lampDepth; _speedBoundLampParameters=lampParameters;
-        var key=(mobile,lampDepth,lampParameters);
+        var key=(lampDepth,lampParameters);
         if(_speedMobileSets.TryGetValue(key,out var cached) && _rd.UniformSetIsValid(cached)) return cached;
-        using var a=SamplerUniform(new RDUniform { UniformType=RD.UniformType.SamplerWithTexture,Binding=0 },polar);
-        using var b=SamplerUniform(new RDUniform { UniformType=RD.UniformType.SamplerWithTexture,Binding=1 },sun);
-        using var c=SamplerUniform(new RDUniform { UniformType=RD.UniformType.SamplerWithTexture,Binding=2 },mobile.IsValid ? mobile : _surfaceColor);
         using var d=SamplerUniform(new RDUniform { UniformType=RD.UniformType.SamplerWithTexture,Binding=3 },structuralDepth);
         using var e=new RDUniform { UniformType=RD.UniformType.StorageBuffer,Binding=4 };
         e.AddId(structuralParameters);
         using var f=SamplerUniform(new RDUniform { UniformType=RD.UniformType.SamplerWithTexture,Binding=5 },lampDepth);
         using var g=new RDUniform { UniformType=RD.UniformType.StorageBuffer,Binding=6 };
         g.AddId(lampParameters);
-        _speedShadowSet=_rd.UniformSetCreate(new Godot.Collections.Array<RDUniform> { a,b,c,d,e,f,g },_speedLightShader,2);
+        _speedShadowSet=_rd.UniformSetCreate(new Godot.Collections.Array<RDUniform> { d,e,f,g },_speedLightShader,2);
         Require(_speedShadowSet,"speed shadow inputs");
         _speedMobileSets[key]=_speedShadowSet;
         return _speedShadowSet;
@@ -254,7 +251,7 @@ internal sealed partial class OrderedWorldDevice
                 // PORT DEVIATION (GUO): this light's own 3D depth atlas.
                 Rid lampDepth3d=light.LampDepth3d;
                 Rid lampParams3d=light.LampParams3d;
-                shadows[i]=BindShadowInputsRT(frame,light.MobileShadow,lampDepth3d,lampParams3d);
+                shadows[i]=BindShadowInputsRT(frame,lampDepth3d,lampParams3d);
                 if(light.Source.CustomCurve is { Length:>1 } custom) {
                     customCurves=true;
                     for(int j=0;j<33;j++) _speedCurves[i*36+j]=RealtimeLightProfiles.Evaluate(LightCurve.Custom,j/32f,custom);
@@ -280,7 +277,7 @@ internal sealed partial class OrderedWorldDevice
                         ScreenMode=new Vector4(Size.X,Size.Y,-1,0),
                         OriginCurve=new Vector4(0,0,0,SkyLightTerms.QuantizedSunBudget(frame.SunShadowStrength)),
                         AmbientRoof=new Vector4(frame.Ambient.X,frame.Ambient.Y,frame.Ambient.Z,frame.RoofShare),
-                        Unused=new Vector4(-1,frame.ShadowSoftnessTenths,ambientOcclusion ? 1 : 0,frame.SunMask.IsValid ? 1 : 0),
+                        Unused=new Vector4(-1,frame.ShadowSoftnessTenths,ambientOcclusion ? 1 : 0,0),
                         Displacement=new Vector4(_displacementActive ? 12f*EffectiveDisplacement() : 0f,
                             viewerLocal.X,viewerLocal.Y,1f) };
 #if DEBUG
@@ -298,7 +295,7 @@ internal sealed partial class OrderedWorldDevice
                                 source.Y+source.OffsetY+0.5f-frame.Origin.Y,source.Z+10,source.Radius),
                             ColourEnergy=new Vector4(source.Color.R,source.Color.G,source.Color.B,source.Energy*light.Flicker),
                             ReachBounds=new Vector4(reach.X,reach.Y,reach.Side/(float)reach.Scale,reach.Side/(float)reach.Scale),
-                            ScreenMode=new Vector4(Size.X,Size.Y,i,light.MobileShadow.IsValid ? 1 : 0),
+                            ScreenMode=new Vector4(Size.X,Size.Y,i,0),
                             OriginCurve=new Vector4(frame.Origin.X,frame.Origin.Y,(int)source.Curve,
                                 normalStrength),
                             Unused=new Vector4(light.ShadowRow,frame.ShadowSoftnessTenths,light.LampDepth3d.IsValid ? 1 : 0,

@@ -118,8 +118,8 @@ public partial class NativeLampSceneProbe : Node
                 RenderingServer.CallOnRenderThread(Callable.From(()=>{try{
                     var device=Device();Check(device.SpeedLightReady,"actual core light target ready");pixels=device.ReadSpeedLightRT();
                     if(offer>=0) {
-                        var rid=Lights().Lights[offer].MobileShadow;
-                        Check(rid.IsValid,"selected fixture native mobile mask valid");
+                        var rid=Lights().Lights[offer].LampDepth3d;
+                        Check(rid.IsValid,"selected fixture 3D lamp depth valid");
                         var rd=RenderingServer.GetRenderingDevice();mask=rd.TextureGetData(rid,0);
                     }
                 }catch(Exception e){failure=e;}}));
@@ -142,7 +142,7 @@ public partial class NativeLampSceneProbe : Node
             var poseQuads=new Dictionary<string,int>();
             async Task<int> Case(string name,bool sitting=false) {
                 profile.SpeedModeLampShadows=0;await Draw(name+"-zero-warm");await Draw(name+"-zero");
-                Check(!Lights().LampShadowAtlas.IsValid&&Enumerable.Range(0,Lights().Count).All(i=>!Lights().Lights[i].MobileShadow.IsValid),"budget0 no selected masks");
+                Check(Enumerable.Range(0,Lights().Count).All(i=>!Lights().Lights[i].LampDepth3d.IsValid),"budget0 no selected 3D depth");
                 string actualOffers=Offers();int zeroOffer=FixtureOffer();Check(zeroOffer>=0,"ordinary native fixture lamp offered");
                 var before=await Read();await Draw(name+"-zero-repeat");var repeat=await Read();
                 Check(before.Light.AsSpan().SequenceEqual(repeat.Light),"actual native lamp control stable");
@@ -151,16 +151,16 @@ public partial class NativeLampSceneProbe : Node
                 scene.SpeedShadowObserver=(owner,q)=>{if(owner!=mobile)return;quads++;if(Math.Abs(q.A.X-q.C.X)>.01f)sheared++;if((q.B-q.A).Cross(q.C-q.A)<0)flipped++;};
                 try{await Draw(name+"-enabled");}finally{scene.SpeedShadowObserver=null;}
                 Check(Offers()==actualOffers,"same actual native lamp sources/energy/flicker retained across budgets");
-                int offer=FixtureOffer();Check(offer>=0&&Lights().LampShadowAtlas.IsValid&&Lights().Lights[offer].ShadowRow>=0,"fixture offer selected into real lamp atlas");
+                int offer=FixtureOffer();Check(offer>=0&&Lights().Lights[offer].LampDepth3d.IsValid&&Lights().Lights[offer].ShadowRow>=0,"fixture offer selected into a real 3D lamp depth");
                 Check(quads>0&&quads==scene.SpeedMobileQuadCount,"completed native body-pass geometry witnessed");
                 if(sitting)Check(mobile.TryGetSittingInfo(out _)&&sheared>0,"native sitting section deformation witnessed");
                 if(name=="flipped-offset")Check(flipped>0,"native flipped geometry witnessed");
                 var after=await Read(offer);int maskPixels=after.Mask.Count(v=>v>0);
                 Check(after.Mask.Length*8==after.Light.Length&&maskPixels>0,"selected native silhouette mask nonempty/current target dimensions");
                 var inputs=Field<SpeedShadowInputs>(scene,"_speedShadows");int row=Lights().Lights[offer].ShadowRow;
-                Check(inputs.Mobile[row]?.Count>0,"current native mobile stamps offered to selected lamp row");
+                Check(inputs.Casters.Count>0,"current native sprite cards offered to the 3D passes");
                 int allDarker=Darkened(before.Light,after.Light),darker=Darkened(before.Light,after.Light,after.Mask);
-                _rows.Add(new{name,offers=Lights().Count,fixtureOffer=offer,selectedRow=row,atlas=Lights().LampShadowAtlas.IsValid,maskPixels,stamps=inputs.Mobile[row].Count,quads,sheared,flipped,darkenedPixelsWithinNativeMask=darker,allDarkenedPixels=allDarker,target=Device().Size.ToString(),actualOffers});
+                _rows.Add(new{name,offers=Lights().Count,fixtureOffer=offer,selectedRow=row,atlas=Lights().Lights[offer].LampDepth3d.IsValid,maskPixels,casters=inputs.Casters.Count,quads,sheared,flipped,darkenedPixelsWithinNativeMask=darker,allDarkenedPixels=allDarker,target=Device().Size.ToString(),actualOffers});
                 File.WriteAllText(Path.Combine(_out,"data","native-results.json"),JsonSerializer.Serialize(_rows,new JsonSerializerOptions{WriteIndented=true}));
                 poseQuads[name]=quads;return darker;
             }
@@ -179,8 +179,8 @@ public partial class NativeLampSceneProbe : Node
             async Task Excluded(string name) {
                 await Draw(name+"-warm");await Draw(name);
                 var inputs=Field<SpeedShadowInputs>(scene,"_speedShadows");
-                Check(scene.SpeedMobileQuadCount==0&&inputs.Mobile.All(stamps=>stamps==null||stamps.Count==0),name+" no native silhouette stamps");
-                Check(Enumerable.Range(0,Lights().Count).All(i=>!Lights().Lights[i].MobileShadow.IsValid),name+" no stale mobile mask");
+                Check(scene.SpeedMobileQuadCount==0&&inputs.Casters.Count==0,name+" no native sprite cards");
+                Check(Enumerable.Range(0,Lights().Count).All(i=>!Lights().Lights[i].LampDepth3d.IsValid),name+" no stale 3D depth");
                 Check(FixtureOffer()>=0,"lamp remains offered during exclusion");
             }
             mobile.Flags|=Flags.Hidden;await Excluded("hidden");mobile.Flags&=~Flags.Hidden;

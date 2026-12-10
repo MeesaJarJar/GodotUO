@@ -21,12 +21,15 @@ internal sealed class SpeedShadowInputs
     internal readonly WallShadowGrid Grid = new();
     internal readonly ShadowLamp[] Lamps = new ShadowLamp[RealtimeLightEffects.FrameLightCap];
     internal readonly List<Stamp> Sun = new(1024);
-    internal readonly List<Stamp>[] Mobile = new List<Stamp>[128];
     internal readonly List<WindowLightPatch> Windows = new(64);
     internal readonly List<WindowRayPatch> Rays=new(WindowRayPatch.Limit);
+    // PORT DEVIATION (GUO): native sprite silhouettes for the 3D depth passes.
+    internal readonly List<SpriteCaster> Casters=new(512);
     private WindowRayPassRd _rays;
     private WindowRayGate _rayGate;
     private Rid _rayMask;
+    /// <summary>Fixture see-through: the ray occluder the last ticket published.</summary>
+    internal bool RayMaskReady => _rayMask.IsValid;
     private int _generation;
     internal int LampCount, Requested;
     internal N3 Viewer;
@@ -45,7 +48,6 @@ internal sealed class SpeedShadowInputs
     internal bool ShelterEnabled;
     internal PhysicalShelterPassRd Shelter { get; private set; }
     private ProjectedShadowMaskRd _sun;
-    private readonly ProjectedShadowMaskRd[] _mobile = new ProjectedShadowMaskRd[128];
     private readonly StructuralLampDepthRd[] _lamp3d = new StructuralLampDepthRd[SpeedLightFrame.Max3dLamps];
     private readonly int[] _selected = new int[128];
     private WindowLightPassRd _windows;
@@ -55,24 +57,22 @@ internal sealed class SpeedShadowInputs
 
     internal void Begin()
     {
-        Sun.Clear(); Windows.Clear(); Rays.Clear();
+        Sun.Clear(); Windows.Clear(); Rays.Clear(); Casters.Clear();
         PhysicalWorld=null;
         PhysicalSun=default; StructuralLampOffer=-1;
         _generation++; _rayGate.Clear(); _rayMask=default;
-        foreach(var list in Mobile) list?.Clear();
     }
 
     // Called only inside the core's admitted RD transaction. No scene access.
     internal void Render(RenderingDevice rd,SpeedLightFrame frame)
     {
         _rayGate.Clear(); _rayMask=default;
-        frame.LampShadowAtlas=frame.SunMask=default;
         frame.StructuralSunDepth=frame.StructuralSunParameters=default;
         frame.Lamp3dCount=0;
         for(int i=0;i<frame.Lamp3dDepth.Length;i++) frame.Lamp3dDepth[i]=frame.Lamp3dParameters[i]=default;
         frame.PhysicalWorld=PhysicalWorld;
         frame.PhysicalShelter=null;
-        for(int i=0;i<frame.Count;i++) { frame.Lights[i].ShadowRow=-1; frame.Lights[i].MobileShadow=default;
+        for(int i=0;i<frame.Count;i++) { frame.Lights[i].ShadowRow=-1;
             frame.Lights[i].LampDepth3d=frame.Lights[i].LampParams3d=default; }
         // PORT DEVIATION (GUO): 3D lamp shadows, one depth atlas per selected
         // light; no polar atlas and no polar sampling are used.
@@ -85,26 +85,26 @@ internal sealed class SpeedShadowInputs
                 int offer=_selected[s];
                 var projection=PhysicalLampProjection.Create(PhysicalWorld,Lamps[offer],new N2(frame.Origin.X,frame.Origin.Y),offer);
                 _lamp3d[s]??=new StructuralLampDepthRd();
-                _lamp3d[s].Render(rd,PhysicalWorld,projection,WallMask.Span,WallMaskVersion);
+                _lamp3d[s].Render(rd,PhysicalWorld,projection,WallMask.Span,WallMaskVersion,
+                    CollectionsMarshal.AsSpan(Casters),false);
                 if(_lamp3d[s].DepthRid.IsValid) {
                     frame.Lights[offer].LampDepth3d=_lamp3d[s].DepthRid;
                     frame.Lights[offer].LampParams3d=_lamp3d[s].ParametersRid;
                     frame.Lights[offer].ShadowRow=s;
                     frame.Lamp3dCount=s+1;
                 }
-                if(Mobile[s]?.Count>0) {
-                    _mobile[s]??=new ProjectedShadowMaskRd(rd,publish:false);
-                    frame.Lights[offer].MobileShadow=Draw(_mobile[s],Mobile[s],frame.TargetSize,frame.ReceiverSurface);
-                }
+
             }
         }
         if(SunEnabled && Sun.Count>0) {
             _sun??=new ProjectedShadowMaskRd(rd,publish:false);
-            frame.SunMask=Draw(_sun,Sun,frame.TargetSize,frame.ReceiverSurface);
+            _rayMask=Draw(_sun,Sun,frame.TargetSize,frame.ReceiverSurface);
+            frame.SunMask=_rayMask;
         }
         if(SunEnabled && PhysicalWorld!=null && PhysicalSun.Strength>0) {
             StructuralSun??=new StructuralSunDepthRd();
-            StructuralSun.Render(rd,PhysicalWorld,PhysicalSun,WallMask.Span,WallMaskVersion);
+            StructuralSun.Render(rd,PhysicalWorld,PhysicalSun,WallMask.Span,WallMaskVersion,
+                CollectionsMarshal.AsSpan(Casters));
             frame.StructuralSunDepth=StructuralSun.DepthRid;
             frame.StructuralSunParameters=StructuralSun.ParametersRid;
         }
@@ -116,7 +116,6 @@ internal sealed class SpeedShadowInputs
             if(Shelter.Ready) frame.PhysicalShelter=Shelter.Texture;
         }
         else { Shelter?.Dispose(); Shelter=null; }
-        _rayMask=frame.SunMask;
         bool rayReady=SunEnabled && Rays.Count>0 && _rayMask.IsValid;
         _rayGate.Prepare(_generation,rayReady,frame.Origin,frame.TargetSize);
         if(!rayReady) { _rays?.Dispose(); _rays=null; }
@@ -166,7 +165,6 @@ internal sealed class SpeedShadowInputs
         StructuralSun?.Dispose(); StructuralSun=null;
         foreach(var l in _lamp3d) l?.Dispose();
         Shelter?.Dispose(); Shelter=null;
-        for(int i=0;i<_mobile.Length;i++) { _mobile[i]?.DisposeAll(); _mobile[i]=null; }
         _windows?.Dispose(); _windows=null;
         _rays?.Dispose(); _rays=null; _rayGate.Clear(); _rayMask=default;
     }

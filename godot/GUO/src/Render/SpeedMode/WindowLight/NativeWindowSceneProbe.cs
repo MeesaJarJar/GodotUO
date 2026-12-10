@@ -144,11 +144,11 @@ public partial class NativeWindowSceneProbe : Node
                 int positive=Positive(before,after);
                 var pass=Field<WindowRayPassRd>(inputs,"_rays");
                 _rows.Add(new{name,hour,windows=inputs.Windows.Count,rays=inputs.Rays.Count,sunStamps=inputs.Sun.Count,
-                    currentSunMask=frame.SunMask.IsValid,positivePixels=positive,resources=pass?.ResourceCount??0,buffer=pass?.BufferBytes??0,
+                    currentRayMask=inputs.RayMaskReady,positivePixels=positive,resources=pass?.ResourceCount??0,buffer=pass?.BufferBytes??0,
                     zoom=scene.Camera.Zoom,viewTransform=scene.Camera.ViewTransform.ToString(),
                     origin=frame.Origin.ToString(),target=Device().Size.ToString(),nativeObjects=scene.RenderedObjectsCount});
                 File.WriteAllText(Path.Combine(_out,"data","native-results.json"),JsonSerializer.Serialize(_rows,new JsonSerializerOptions{WriteIndented=true}));
-                Check(frame.SunMask.IsValid,"current sun mask exercised");
+                Check(inputs.RayMaskReady,"current god-ray mask exercised");
                 if(requireOffers)Check(inputs.Windows.Count>0&&inputs.Rays.Count>0,"native offers exercised");
                 if(inputs.Rays.Count==0)Check(positive==0&&(pass?.ResourceCount??0)==0,"camera rejection has no stale shaft output/resources");
                 return positive;

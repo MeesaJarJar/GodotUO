@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Godot;
+using GUO.Renderer.SpeedMode.Shadows;
 using RD = Godot.RenderingDevice;
 using N2 = System.Numerics.Vector2;
 using N3 = System.Numerics.Vector3;
@@ -23,8 +25,13 @@ internal sealed class StructuralLampDepthRd : IDisposable
     private Rid _shader, _pipeline, _depth, _framebuffer, _vertices, _parameters, _set;
     private Rid _artMask, _artMaskSampler;
     private ulong _artMaskVersion;
-    private uint _vertexCapacity, _parameterCapacity;
+    // PORT DEVIATION (GUO): sprite casters (mobiles/trees) draw as real cards.
+    private Rid _spriteSampler, _whiteSprite, _whiteSpriteSet;
+    private readonly Dictionary<Rid, Rid> _spriteSets = new();
+    private int _snapshotVertices, _casterCount, _lastCasterCount;
+    private Rid[] _casterTextures = Array.Empty<Rid>();
     private int _resolution, _vertexCount;
+    private uint _vertexCapacity, _parameterCapacity;
     private byte[] _vertexUpload = Array.Empty<byte>(), _parameterUpload = Array.Empty<byte>();
     private uint[] _known = Array.Empty<uint>();
     private PhysicalWorldSnapshot _uploaded, _covered;
@@ -44,7 +51,8 @@ internal sealed class StructuralLampDepthRd : IDisposable
 #endif
 
     internal void Render(RD device, PhysicalWorldSnapshot snapshot, in PhysicalLampProjection projection,
-        ReadOnlySpan<byte> artMask = default, ulong artMaskVersion = 0)
+        ReadOnlySpan<byte> artMask = default, ulong artMaskVersion = 0,
+        ReadOnlySpan<SpriteCaster> casters = default, bool includeStaticCasters = false)
     {
         Ready = false;
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -58,6 +66,7 @@ internal sealed class StructuralLampDepthRd : IDisposable
             bool geometryChanged = !ReferenceEquals(_uploaded, snapshot);
             if (geometryChanged) UploadGeometry(snapshot);
             EnsureArtMask(artMask, artMaskVersion);
+            UploadCasters(projection, casters, includeStaticCasters);
             bool coverageChanged = !ReferenceEquals(_covered, snapshot)
                 || _coveredProjection.Lamp != projection.Lamp;
             if (coverageChanged)
@@ -74,10 +83,14 @@ internal sealed class StructuralLampDepthRd : IDisposable
             if (!_hasDraw || geometryChanged || coverageChanged || _drawnProjection != projection || bypass != _lastBypass)
                 UploadParameters(snapshot, projection, bypass);
             EnsureSet();
-            if (!_hasDraw || geometryChanged || _drawnProjection != projection)
+            EnsureSpriteSets();
+            bool redraw = !_hasDraw || geometryChanged || _drawnProjection != projection
+                || _casterCount > 0 || _lastCasterCount > 0;
+            if (redraw)
             {
                 DrawDepth(); _drawnProjection = projection; _hasDraw = true;
             }
+            _lastCasterCount = _casterCount;
             SnapshotKey = snapshot.Key; Projection = projection; Ready = true;
         }
         catch { Dispose(); throw; }
@@ -137,7 +150,93 @@ internal sealed class StructuralLampDepthRd : IDisposable
         }
         if (bytes > 0 && _rd.BufferUpdate(_vertices, 0, (uint)bytes, _vertexUpload.AsSpan(0, bytes)) != Error.Ok)
             throw new InvalidOperationException("Structural lamp geometry upload failed.");
-        _vertexCount = count; _uploaded = snapshot; GeometryUploads++;
+        _vertexCount = count; _snapshotVertices = count; _uploaded = snapshot; GeometryUploads++;
+    }
+
+    // Sprite cards are rebuilt per light: each is billboarded so the lamp sees
+    // the native art silhouette. They live after the snapshot vertices.
+    private void UploadCasters(in PhysicalLampProjection p, ReadOnlySpan<SpriteCaster> casters, bool includeStatic)
+    {
+        int count = 0;
+        for (int i = 0; i < casters.Length; i++)
+            if (casters[i].Usable && (includeStatic || !casters[i].SunOnly)) count++;
+        _casterCount = count;
+        if (count == 0) return;
+        if (_casterTextures.Length < casters.Length) _casterTextures = new Rid[casters.Length];
+        int needBytes = checked((_snapshotVertices + count * 6) * VertexBytes);
+        if (_vertexCapacity < needBytes)
+        {
+            EnsureBuffer(ref _vertices, ref _vertexCapacity, needBytes);
+            if (_uploaded != null) { int uploads = GeometryUploads; UploadGeometry(_uploaded); GeometryUploads = uploads; }
+        }
+        Span<N4> v = MemoryMarshal.Cast<byte, N4>(_vertexUpload.AsSpan(0, needBytes));
+        int index = _snapshotVertices * 2, slot = 0;
+        foreach (ref readonly SpriteCaster caster in casters)
+        {
+            if (!caster.Usable || (!includeStatic && caster.SunOnly)) continue;
+            Card(v, ref index, caster, p.Lamp.Position);
+            _casterTextures[slot++] = caster.RdRid;
+        }
+        int cardBytes = count * 6 * VertexBytes;
+        if (_rd.BufferUpdate(_vertices, (uint)(_snapshotVertices * VertexBytes), (uint)cardBytes,
+                _vertexUpload.AsSpan(_snapshotVertices * VertexBytes, cardBytes)) != Error.Ok)
+            throw new InvalidOperationException("Structural lamp sprite caster upload failed.");
+    }
+
+    private static void Card(Span<N4> v, ref int i, in SpriteCaster c, N3 lamp)
+    {
+        N3 f = c.Foot;
+        float dx = lamp.X - f.X, dy = lamp.Y - f.Y, len = MathF.Sqrt(dx * dx + dy * dy);
+        if (len < 1e-4f) { dx = 1; dy = 0; } else { dx /= len; dy /= len; }
+        float rx = -dy * c.Width * 0.5f, ry = dx * c.Width * 0.5f;
+        N3 bl = new(f.X - rx, f.Y - ry, f.Z), br = new(f.X + rx, f.Y + ry, f.Z);
+        N3 tl = new(bl.X, bl.Y, f.Z + c.Height), tr = new(br.X, br.Y, f.Z + c.Height);
+        Vector2 uvTr = c.V + c.W - c.U;
+        PushCard(v, ref i, bl, c.U); PushCard(v, ref i, br, c.V); PushCard(v, ref i, tl, c.W);
+        PushCard(v, ref i, br, c.V); PushCard(v, ref i, tr, uvTr); PushCard(v, ref i, tl, c.W);
+    }
+
+    private static void PushCard(Span<N4> v, ref int i, N3 position, Vector2 uv)
+    {
+        v[i++] = new N4(position, 1);
+        // Cell -2 selects the sprite texture's own alpha in the fragment shader.
+        v[i++] = new N4(uv.X, uv.Y, -2, 0);
+    }
+
+    private void EnsureSpriteSets()
+    {
+        if (_spriteSampler.IsValid) return;
+        using var sampler = new RDSamplerState
+        {
+            MagFilter = RD.SamplerFilter.Nearest, MinFilter = RD.SamplerFilter.Nearest,
+            MipFilter = RD.SamplerFilter.Nearest,
+            RepeatU = RD.SamplerRepeatMode.ClampToEdge, RepeatV = RD.SamplerRepeatMode.ClampToEdge,
+            RepeatW = RD.SamplerRepeatMode.ClampToEdge, MinLod = 0, MaxLod = 0, EnableCompare = false,
+        };
+        _spriteSampler = _rd.SamplerCreate(sampler); Require(_spriteSampler, "sprite sampler");
+        using var format = new RDTextureFormat
+        {
+            Width = 1, Height = 1, Depth = 1, ArrayLayers = 1, Mipmaps = 1,
+            TextureType = RD.TextureType.Type2D, Samples = RD.TextureSamples.Samples1,
+            Format = RD.DataFormat.R8G8B8A8Unorm,
+            UsageBits = RD.TextureUsageBits.SamplingBit | RD.TextureUsageBits.CanUpdateBit,
+        };
+        using var view = new RDTextureView();
+        _whiteSprite = _rd.TextureCreate(format, view,
+            new Godot.Collections.Array<byte[]> { new byte[] { 255, 255, 255, 255 } });
+        Require(_whiteSprite, "white sprite");
+        _whiteSpriteSet = SpriteSet(_whiteSprite);
+    }
+
+    private Rid SpriteSet(Rid texture)
+    {
+        if (_spriteSets.TryGetValue(texture, out Rid set) && _rd.UniformSetIsValid(set)) return set;
+        using var uniform = new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 0 };
+        uniform.AddId(_spriteSampler); uniform.AddId(texture);
+        set = _rd.UniformSetCreate(new Godot.Collections.Array<RDUniform> { uniform }, _shader, 1);
+        Require(set, "sprite set");
+        _spriteSets[texture] = set;
+        return set;
     }
 
     private static void Push(Span<N4> vertices, ref int i, N3 position, N2 uv, int maskCell)
@@ -229,6 +328,14 @@ internal sealed class StructuralLampDepthRd : IDisposable
         Require(_set, "set");
     }
 
+    private readonly byte[] _pushBase = new byte[4];
+
+    private void PushBase(long list, int baseIndex)
+    {
+        System.BitConverter.TryWriteBytes(_pushBase, (uint)baseIndex);
+        _rd.DrawListSetPushConstant(list, _pushBase, 4);
+    }
+
     private void DrawDepth()
     {
         _rd.CaptureTimestamp("speed.structural-lamp.begin");
@@ -236,10 +343,19 @@ internal sealed class StructuralLampDepthRd : IDisposable
         if (list == RD.InvalidId) throw new InvalidOperationException("Structural lamp draw list failed.");
         try
         {
+            _rd.DrawListBindRenderPipeline(list, _pipeline);
+            _rd.DrawListBindUniformSet(list, _set, 0);
+            PushBase(list, 0);
             if (_vertexCount > 0)
             {
-                _rd.DrawListBindRenderPipeline(list, _pipeline); _rd.DrawListBindUniformSet(list, _set, 0);
+                _rd.DrawListBindUniformSet(list, _whiteSpriteSet, 1);
                 _rd.DrawListDraw(list, false, 6, (uint)_vertexCount);
+            }
+            for (int c = 0; c < _casterCount; c++)
+            {
+                _rd.DrawListBindUniformSet(list, SpriteSet(_casterTextures[c]), 1);
+                PushBase(list, _snapshotVertices + c * 6);
+                _rd.DrawListDraw(list, false, 6, 6);
             }
         }
         finally { _rd.DrawListEnd(); }
@@ -257,9 +373,13 @@ internal sealed class StructuralLampDepthRd : IDisposable
             FreeSet(); Free(ref _pipeline); Free(ref _framebuffer); Free(ref _depth);
             Free(ref _vertices); Free(ref _parameters); Free(ref _shader);
             Free(ref _artMask); Free(ref _artMaskSampler);
+            foreach (Rid set in _spriteSets.Values) if (_rd.UniformSetIsValid(set)) _rd.FreeRid(set);
+            _spriteSets.Clear(); _whiteSpriteSet = default;
+            Free(ref _whiteSprite); Free(ref _spriteSampler);
         }
         _rd = null; _resolution = _vertexCount = 0; _vertexCapacity = _parameterCapacity = 0;
-        _artMaskVersion = 0;
+        _artMaskVersion = 0; _snapshotVertices = _casterCount = _lastCasterCount = 0;
+        _casterTextures = Array.Empty<Rid>();
         _uploaded = _covered = null; _hasDraw = false; KnownReceiverCellCount = 0;
         _known = Array.Empty<uint>(); _vertexUpload = _parameterUpload = Array.Empty<byte>();
     }
@@ -276,15 +396,17 @@ internal sealed class StructuralLampDepthRd : IDisposable
         """;
     private const string VertexGlsl = "#version 450\n" + BasisGlsl + "\n" + ParameterGlsl + "\n" + """
         layout(set=0,binding=0,std430) readonly buffer Vertices { vec4 vertices[]; };
+        layout(push_constant,std430) uniform CardPush { uint base; } card_base;
         layout(location=0) flat out int face;
         layout(location=1) out vec3 metric_position;
         layout(location=2) flat out int art_cell;
         layout(location=3) out vec2 art_uv;
         void main() {
             face=gl_InstanceIndex;
-            vec4 pv=vertices[gl_VertexIndex*2];
-            vec4 au=vertices[gl_VertexIndex*2+1];
-            art_cell=int(au.z+0.5);
+            int vi=gl_VertexIndex+int(card_base.base);
+            vec4 pv=vertices[vi*2];
+            vec4 au=vertices[vi*2+1];
+            art_cell=int(floor(au.z+0.5));
             art_uv=au.xy;
             vec3 p=pv.xyz;
             p.xy-=physical_lamp.origin.xy;
@@ -299,6 +421,8 @@ internal sealed class StructuralLampDepthRd : IDisposable
         """;
     private const string FragmentGlsl = "#version 450\n" + BasisGlsl + "\n" + ParameterGlsl + "\n" + """
         layout(set=0,binding=2) uniform sampler2D art_mask;
+        // PORT DEVIATION (GUO): sprite card textures (mobiles, trees) at set 1.
+        layout(set=1,binding=0) uniform sampler2D sprite_alpha;
         layout(location=0) flat in int face;
         layout(location=1) in vec3 metric_position;
         layout(location=2) flat in int art_cell;
@@ -315,6 +439,9 @@ internal sealed class StructuralLampDepthRd : IDisposable
                 vec2 uv=clamp(art_uv,vec2(0.0),vec2(0.999));
                 vec2 atlas=(vec2(float(art_cell%16),float(art_cell/16))+uv)*0.0625;
                 if(textureLod(art_mask,atlas,0.0).r<0.5) discard;
+            } else if(art_cell==-2) {
+                // A sprite card writes depth only where its native art is opaque.
+                if(textureLod(sprite_alpha,clamp(art_uv,vec2(0.0),vec2(1.0)),0.0).a<0.5) discard;
             }
             gl_FragDepth=clamp(dot(forward_axes[face],metric_position)/physical_lamp.info.z,0.0,1.0);
         }

@@ -25,6 +25,7 @@ internal partial class GameScene
 {
     private readonly List<(Mobile Owner,NativeShadowQuad Quad)> _speedMobileQuads=new(256);
     private readonly Dictionary<Mobile,float> _speedMobileTops=new();
+    private readonly HashSet<Mobile> _speedMobileCasters=new();
     internal int SpeedMobileQuadCount { get; private set; }
     internal int SpeedMobileCaptureCount { get; private set; }
     internal int SpeedMobileStampCount { get; private set; }
@@ -34,7 +35,7 @@ internal partial class GameScene
     private void CollectSpeedMobileShadows(SpeedShadowInputs inputs,UltimaBatcher2D batcher,
         Transform2D view,Vector2 direction,float length,float strength,ReadOnlySpan<int> selected)
     {
-        _speedMobileQuads.Clear(); _speedMobileTops.Clear(); SpeedMobileQuadCount=0;
+        _speedMobileQuads.Clear(); _speedMobileTops.Clear(); _speedMobileCasters.Clear(); SpeedMobileQuadCount=0;
         SpeedMobileCaptureCount=SpeedMobileStampCount=SpeedMobileLampCount=0;
         // PORT DEVIATION (GUO): perf. Without sun shadows and without a selected
         // lamp, neither projection below can add a stamp: the sun list needs
@@ -67,17 +68,14 @@ internal partial class GameScene
                 mobile.RealScreenPosition.Y-3+(int)(mobile.Offset.Y-mobile.Offset.Z)+22);
             float height=Math.Max(1,anchor.Y-_speedMobileTops[mobile]);
             float receiverZ=mobile.Z+mobile.Offset.Z/4f;
-            if(inputs.SunEnabled) inputs.Sun.Add(quad.Project(anchor,direction*length,height,strength,view) with { ReceiverZ=receiverZ });
             var foot=new N3(mobile.X+(mobile.Offset.X+mobile.Offset.Y)/44f,
                 mobile.Y+(mobile.Offset.Y-mobile.Offset.X)/44f,mobile.Z);
-            int lamps=MobileLampProjection.Select(inputs.Lamps.AsSpan(0,inputs.LampCount),foot,affecting);
-            if(lamps>0) SpeedMobileLampCount++;
-            for(int j=0;j<lamps;j++) for(int row=0;row<selected.Length;row++) if(selected[row]==affecting[j].Offer) {
-                var cast=affecting[j]; inputs.Mobile[row]??=new List<SpeedShadowInputs.Stamp>(32);
-                inputs.Mobile[row].Add(quad.Project(anchor,new Vector2(cast.Direction.X,cast.Direction.Y)*cast.Length,
-                    height,cast.Strength,view) with { ReceiverZ=receiverZ });
-                SpeedMobileStampCount++;
-            }
+            // PORT DEVIATION (GUO): the native sprite is a real 3D card in the
+            // lamp and sun depth passes; no projected per-lamp stamp remains.
+            if(inputs.Casters.Count<1024 && _speedMobileCasters.Add(mobile))
+                inputs.Casters.Add(SpriteCaster.FromQuad(quad,foot,height,false));
+            if(inputs.SunEnabled) inputs.Sun.Add(quad.Project(anchor,direction*length,height,strength,view) with { ReceiverZ=receiverZ });
+            SpeedMobileLampCount+=MobileLampProjection.Select(inputs.Lamps.AsSpan(0,inputs.LampCount),foot,affecting)>0?1:0;
         }
         SpeedMobileQuadCount=_speedMobileQuads.Count;
         // Immutable stamps retain borrowed textures until the light ticket retires.

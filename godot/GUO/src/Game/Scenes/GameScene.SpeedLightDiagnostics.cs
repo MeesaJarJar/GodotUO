@@ -64,8 +64,7 @@ internal partial class GameScene
                 pixelCentre=new[]{e.PixelCentre.X,e.PixelCentre.Y},e.PixelRadius,
                 shadowPosition=inputs!=null&&i<inputs.LampCount
                     ?new[]{inputs.Lamps[i].Position.X,inputs.Lamps[i].Position.Y,inputs.Lamps[i].Position.Z}:null,
-                row,mobileMask=e.MobileShadow.IsValid,
-                stamps=inputs!=null&&row>=0&&row<inputs.Mobile.Length?inputs.Mobile[row]?.Count??0:0,projection });
+                row,lamp3d=e.LampDepth3d.IsValid,casters=inputs?.Casters.Count??0,projection });
         }
         var receivers=new List<object>();
         if(_rtField!=null) for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++) {
@@ -87,8 +86,8 @@ internal partial class GameScene
             roofShare=frame?.RoofShare,ambient=frame==null?null:new[]{frame.Ambient.X,frame.Ambient.Y,frame.Ambient.Z},receivers,
             frameOrigin=frame==null?null:new[]{frame.Origin.X,frame.Origin.Y},
             frameTarget=frame==null?null:new[]{frame.TargetSize.X,frame.TargetSize.Y},
-            sunMask=frame?.SunMask.IsValid??false,sunStamps=inputs?.Sun.Count??0,
-            lampAtlas=frame?.LampShadowAtlas.IsValid??false,SpeedSunSource,SpeedMobileQuadCount,offers
+            rayStamps=inputs?.Sun.Count??0,
+            lamp3d=frame?.Lamp3dCount??0,SpeedSunSource,SpeedMobileQuadCount,offers
         });
     }
 

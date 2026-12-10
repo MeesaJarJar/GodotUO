@@ -50,15 +50,14 @@ public partial class ShadowHookProbe : Node
                 // (96,96) is opaque, (32,32) remains transparent in both passes.
                 var stamp=new SpeedShadowInputs.Stamp(art,new Vector2(0,0),new Vector2(128,0),new Vector2(0,128),
                     new Vector2(.25f,.25f),new Vector2(.75f,.25f),new Vector2(.25f,.75f),.4f,0,0);
-                inputs.Sun.Add(stamp); inputs.Mobile[0]=new() { stamp };
+                inputs.Sun.Add(stamp);
                 int releases=0;
                 frame.RenderInputs=inputs.Render;
                 frame.ReleaseInputs=()=> { inputs.Release(); releases++; };
                 device.RenderLightsRT(frame); byte[] after=device.ReadSpeedLightRT();
                 float Read(byte[] b,int x,int y)=>(float)BitConverter.UInt16BitsToHalf(BitConverter.ToUInt16(b,(y*128+x)*8));
-                Check(frame.SunMask.IsValid && frame.LampShadowAtlas.IsValid && frame.Lights[0].MobileShadow.IsValid,"callback publishes real masks");
-                Check(Math.Abs(Read(after,96,96)/Read(before,96,96)-.6f)<.01f,$"selected lamp and sun receive matching native-alpha attenuation before={Read(before,96,96)} after={Read(after,96,96)} ratio={Read(after,96,96)/Read(before,96,96)}");
-                Check(Math.Abs(Read(after,32,32)-Read(before,32,32))<.001f,"transparent native alpha remains clear");
+                Check(frame.SunMask.IsValid,"callback publishes the god-ray sun mask");
+                Check(after.AsSpan().SequenceEqual(before),"the projected mask no longer changes surface light");
                 string folder=System.Environment.GetEnvironmentVariable("GUO_SHADOW_PROBE_OUT");
                 if(!string.IsNullOrEmpty(folder)) {
                     byte[] rgba=new byte[128*128*4];
@@ -69,7 +68,7 @@ public partial class ShadowHookProbe : Node
                 }
                 inputs.Requested=0; inputs.SunEnabled=false;
                 device.RenderLightsRT(frame);
-                Check(!frame.SunMask.IsValid && !frame.LampShadowAtlas.IsValid && !frame.Lights[0].MobileShadow.IsValid,"disabled passes expose no stale rows");
+                Check(!frame.SunMask.IsValid,"disabled passes expose no stale rows");
                 Check(before.AsSpan().SequenceEqual(device.ReadSpeedLightRT()),"disabled optional terms restore the base light target");
                 device.DisableSurfaceRT();
                 Check(releases==1 && !device.HasSurfaceResources,"off releases optional resources exactly once");

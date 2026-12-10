@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
+using RD = Godot.RenderingDevice;
 using Godot;
 using GUO.Renderer.SpeedMode.Shadows;
 using N2 = System.Numerics.Vector2;
@@ -145,6 +146,25 @@ public partial class StructuralLampProbe : Node
             Check(Blocked(apertureDepth, p, new N3(4, 0, -6)), "window wall below the opening still blocks");
             Check(Blocked(apertureDepth, p, new N3(4, 0, 26)), "window wall above the opening still blocks");
 
+            // PORT DEVIATION (GUO): a sprite card is a real 3D caster. The same
+            // card blocks with opaque art and transmits with transparent art.
+            var empty = Builder().Seal();
+            lamp = new ShadowLamp(new N3(0, 0, 2), 7, 105);
+            p = PhysicalLampProjection.Create(empty, lamp, N2.Zero, 1);
+            Rid opaqueArt = SpriteArt(rd, 255), clearArt = SpriteArt(rd, 0);
+            try
+            {
+                var opaqueCard = new SpriteCaster(null, new N3(2, 0, 0), 2, 4,
+                    new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, 0), false, opaqueArt);
+                var clearCard = new SpriteCaster(null, new N3(2, 0, 0), 2, 4,
+                    new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, 0), false, clearArt);
+                Check(Blocked(Draw(rd, pass, empty, p, null, new[] { opaqueCard }), p, new N3(4, 0, 2)),
+                    "opaque sprite card blocks the lamp");
+                Check(!Blocked(Draw(rd, pass, empty, p, null, new[] { clearCard }), p, new N3(4, 0, 2)),
+                    "transparent sprite art does not block the lamp");
+            }
+            finally { rd.FreeRid(opaqueArt); rd.FreeRid(clearArt); }
+
             var unknown = Builder(); unknown.MarkUnknown(1, 0, PhysicalUnknownReason.UnsupportedStructure);
             var unknownSnapshot = unknown.Seal();
             p = PhysicalLampProjection.Create(unknownSnapshot, lamp, N2.Zero, 4);
@@ -181,13 +201,31 @@ public partial class StructuralLampProbe : Node
     }
 
     private byte[] Draw(RenderingDevice rd, StructuralLampDepthRd pass, PhysicalWorldSnapshot snapshot, PhysicalLampProjection p,
-        byte[] mask = null)
+        byte[] mask = null, SpriteCaster[] casters = null)
     {
-        pass.Render(rd, snapshot, p, mask ?? Array.Empty<byte>(), mask == null ? 0UL : 1UL); rd.Submit(); rd.Sync();
+        pass.Render(rd, snapshot, p, mask ?? Array.Empty<byte>(), mask == null ? 0UL : 1UL,
+            casters ?? Array.Empty<SpriteCaster>(), false); rd.Submit(); rd.Sync();
         Check(pass.Ready && pass.SnapshotKey == snapshot.Key, "GPU pass publishes correct immutable snapshot");
         byte[] bytes = rd.TextureGetData(pass.DepthRid, 0);
         Check(bytes.Length == p.FaceResolution*p.FaceResolution*6*4, "actual D32 six-face atlas readback size");
         return bytes;
+    }
+
+    // 4x4 native-art stand-in created directly on the probe's RenderingDevice.
+    private static Rid SpriteArt(RenderingDevice rd, byte alpha)
+    {
+        using var format = new RDTextureFormat
+        {
+            Width = 4, Height = 4, Depth = 1, ArrayLayers = 1, Mipmaps = 1,
+            TextureType = RD.TextureType.Type2D, Samples = RD.TextureSamples.Samples1,
+            Format = RD.DataFormat.R8G8B8A8Unorm,
+            UsageBits = RD.TextureUsageBits.SamplingBit | RD.TextureUsageBits.CanUpdateBit,
+        };
+        using var view = new RDTextureView();
+        byte[] pixels = new byte[4 * 4 * 4];
+        for (int i = 0; i < 16; i++) { pixels[i * 4] = 255; pixels[i * 4 + 1] = 255; pixels[i * 4 + 2] = 255; pixels[i * 4 + 3] = alpha; }
+        Rid rid = rd.TextureCreate(format, view, new Godot.Collections.Array<byte[]> { pixels });
+        return rid;
     }
 
     // Raw depth witness at a receiver, with no oracle: used by the art-aperture case.

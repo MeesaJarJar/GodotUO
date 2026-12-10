@@ -15,7 +15,6 @@ internal sealed class SpeedLightFrame
         internal Vector2 PixelCentre;
         internal float PixelRadius, Flicker;
         internal int ShadowRow;
-        internal Rid MobileShadow;
         // PORT DEVIATION (GUO): this light's own 3D depth atlas.
         internal Rid LampDepth3d,LampParams3d;
     }
@@ -33,13 +32,15 @@ internal sealed class SpeedLightFrame
 #endif
     internal Vector2I Origin,TargetSize;
     // Borrowed RD views; default means no contribution from that optional pass.
-    internal Rid LampShadowAtlas,SunMask;
     // PORT DEVIATION (GUO): volumetric sun shafts. The march runs in tile space,
     // so this is the unit 3D direction toward the sun; colour is the sun tint.
     internal Vector3 SunDirection3;
     internal Vector3 SunColour = Vector3.One;
     // PORT DEVIATION (GUO): the viewer's tile for the wall-between side test.
     internal Vector2 ViewerTile;
+    // PORT DEVIATION (GUO): the god-ray occluder only. Surface lighting never
+    // samples it; every surface shadow is the structural 3D depth.
+    internal Rid SunMask;
     internal Rid StructuralSunDepth,StructuralSunParameters;
     // PORT DEVIATION (GUO): one 3D lamp depth atlas per shadow-casting light.
     internal const int Max3dLamps=8;

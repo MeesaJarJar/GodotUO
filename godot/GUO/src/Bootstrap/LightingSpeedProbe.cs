@@ -305,7 +305,6 @@ public partial class LightingSpeedProbe : Node
         using var image=Image.CreateFromData(960,240,false,Image.Format.Rgba8,rgba);
         if(image.SavePng(Path.Combine(output,"light-target.png"))!=Error.Ok) throw new IOException("Cannot save light target.");
         File.WriteAllBytes(Path.Combine(output,"light-target.rgba16f"),lit);
-        CheckShadowInputs(device,frame,surface,lit,floor,covered);
         frame.Soften=0; device.RenderSoftenRT(frame);
         if(!lit.AsSpan().SequenceEqual(device.ReadSpeedLightRT()))
             throw new InvalidOperationException("Zero soften changed the light attachment.");
