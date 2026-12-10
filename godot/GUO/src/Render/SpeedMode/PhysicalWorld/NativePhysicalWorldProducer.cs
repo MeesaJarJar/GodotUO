@@ -433,6 +433,12 @@ internal static class NativePhysicalWorldProducer
             PhysicalMaterial material, PhysicalProvenance provenance, ushort graphic,
             int maskCell = -1, N2 uvA = default, N2 uvB = default, N2 uvC = default, N2 uvD = default)
         {
+            // PORT DEVIATION (GUO): per-tile geometry dump near the viewer.
+            if (System.Environment.GetEnvironmentVariable("GUO_ARTMASK_DUMP") == "1" && _world?.Player != null
+                && Math.Abs(a.X - _world.Player.X) < 6 && Math.Abs(a.Y - _world.Player.Y) < 6)
+                GUO.Utility.Logging.Log.Info($"[phys-quad] g=0x{graphic:X4} mat={material} prov={provenance} " +
+                    $"a=({a.X:0.##},{a.Y:0.##},{a.Z:0.##}) b=({b.X:0.##},{b.Y:0.##},{b.Z:0.##}) " +
+                    $"z={Math.Min(a.Z, Math.Min(b.Z, Math.Min(c.Z, d.Z))):0.#}..{Math.Max(a.Z, Math.Max(b.Z, Math.Max(c.Z, d.Z))):0.#}");
             _builder.AddTriangle(new PhysicalTriangle(a, b, c, owner, material, provenance, graphic, maskCell, uvA, uvB, uvC));
             _builder.AddTriangle(new PhysicalTriangle(a, c, d, owner, material, provenance, graphic, maskCell, uvA, uvC, uvD));
         }

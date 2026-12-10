@@ -91,6 +91,9 @@ internal sealed class StructuralLampDepthRd : IDisposable
                 DrawDepth(); _drawnProjection = projection; _hasDraw = true;
             }
             _lastCasterCount = _casterCount;
+            // PORT DEVIATION (GUO): diagnostic atlas dump (GUO_LAMP_DEPTH_DUMP=folder).
+            if (System.Environment.GetEnvironmentVariable("GUO_LAMP_DEPTH_DUMP") is { Length: > 0 } dumpFolder)
+                DumpAtlas(dumpFolder);
             SnapshotKey = snapshot.Key; Projection = projection; Ready = true;
         }
         catch { Dispose(); throw; }
@@ -329,6 +332,30 @@ internal sealed class StructuralLampDepthRd : IDisposable
     }
 
     private readonly byte[] _pushBase = new byte[4];
+    private PhysicalLampProjection _dumpedProjection;
+
+    // Diagnostic only: writes this light's six-face D32 atlas as a PNG.
+    private void DumpAtlas(string folder)
+    {
+        if (_dumpedProjection == Projection || !_depth.IsValid) return;
+        _dumpedProjection = Projection;
+        try
+        {
+            System.IO.Directory.CreateDirectory(folder);
+            byte[] data = _rd.TextureGetData(_depth, 0);
+            int width = _resolution * 3, height = _resolution * 2;
+            var rgba = new byte[width * height * 4];
+            for (int i = 0; i < width * height; i++)
+            {
+                float d = System.BitConverter.ToSingle(data, i * 4);
+                byte v = (byte)(255 * (1f - Math.Clamp(d, 0f, 1f)));
+                rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = v; rgba[i * 4 + 3] = 255;
+            }
+            using var image = Image.CreateFromData(width, height, false, Image.Format.Rgba8, rgba);
+            image.SavePng(System.IO.Path.Combine(folder, $"lamp-{Projection.Lamp.Position.X:0}-{Projection.Lamp.Position.Y:0}-{Projection.OfferIndex}.png"));
+        }
+        catch (Exception) { }
+    }
 
     private void PushBase(long list, int baseIndex)
     {

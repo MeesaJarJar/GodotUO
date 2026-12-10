@@ -394,6 +394,16 @@ void main() {
     if(kind==2) shadow_position.y += lightAbs.y>=wallPlaneCoord ? 0.3 : -0.3;
     else if(kind==3) shadow_position.x += lightAbs.x>=wallPlaneCoord ? 0.3 : -0.3;
     else if(kind==7) { shadow_position.x+=0.35; shadow_position.y+=0.35; }
+    // PORT DEVIATION (GUO): an upright static (stairs, furniture, signs, trees)
+    // is a billboard: its art plane cuts the tile diagonally, so a sprite drawn
+    // against a wall has half its pixels on the wall's far side and the lamp
+    // shadowed them (the staircase's lit treads turned into stripes). Query
+    // visibility from the light-facing side of the sprite, as a wall face does.
+    else if(kind==4) {
+        vec2 towards=pc.world_radius.xy-surface.xy;
+        float reach=length(towards);
+        if(reach>0.0001) shadow_position.xy+=towards/reach*0.6;
+    }
     float shadow=lamp_visible3d(shadow_position);
     // PORT DEVIATION (GUO, adapted from UOHD2D S2d): a light with a polar map
     // draws the real wall edge itself, so the floor must not also take the hard
