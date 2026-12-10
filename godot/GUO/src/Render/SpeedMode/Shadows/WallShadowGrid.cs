@@ -73,12 +73,18 @@ internal sealed class WallShadowGrid
         // wall pieces for light; keep them in the shadow grid.
         if ((flags & TileFlag.Window)!=0 && LightOpenings.IsArrowLoop(name))
             flags &= ~TileFlag.Window;
-        const TileFlag excluded=TileFlag.Foliage | TileFlag.Roof | TileFlag.Surface |
-            TileFlag.Bridge | TileFlag.Door | TileFlag.Window | TileFlag.LightSource |
+        const TileFlag excluded=TileFlag.Foliage | TileFlag.Roof |
+            TileFlag.Door | TileFlag.Window | TileFlag.LightSource |
             TileFlag.Background | TileFlag.Translucent;
-        if ((flags & excluded)!=0 || (flags & TileFlag.Wall)==0 &&
-            ((flags & TileFlag.Impassable)==0 || height<8)) return false;
-        return true;
+        if ((flags & excluded)!=0) return false;
+        // PORT DEVIATION (GUO): stairs, foundations and parapets carry Surface or
+        // Bridge instead of Wall. They are solid geometry at lamp height and used
+        // to be dropped here, which is why the stone base cast no shadow and the
+        // ground under it stayed lit. Admit tall pieces of either kind; floors
+        // (Surface below 8 Z) still do not block.
+        bool wall=(flags & TileFlag.Wall)!=0;
+        bool solid=(flags & TileFlag.Impassable)!=0 || (flags & (TileFlag.Surface|TileFlag.Bridge))!=0;
+        return wall || (solid && height>=8);
     }
 
     // A trunk is often only Impassable, with foliage as another graphic on
