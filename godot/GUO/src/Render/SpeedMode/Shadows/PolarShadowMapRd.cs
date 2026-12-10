@@ -160,8 +160,15 @@ internal sealed class PolarShadowMapRd : IDisposable
         bool opaque_mask(float cell,float u,float v) {
             if (cell<0.0) return true;
             float cx=mod(cell,16.0), cy=floor(cell/16.0);
-            ivec2 p=ivec2(vec2(cx,cy)*64.0+vec2(u,1.0-v)*63.0);
-            return texelFetch(wall_mask,p,0).r>0.5;
+            ivec2 base=ivec2(vec2(cx,cy)*64.0+vec2(u,1.0-v)*63.0);
+            ivec2 lo=ivec2(cx*64.0,cy*64.0), hi=lo+ivec2(63);
+            // A 3x3 max closes one-texel pinholes (feathered art edges and seams)
+            // so a grazing ray cannot slip between two opaque columns.
+            bool any=false;
+            for (int dy=-1;dy<=1;dy++)
+                for (int dx=-1;dx<=1;dx++)
+                    any = any || texelFetch(wall_mask,clamp(base+ivec2(dx,dy),lo,hi),0).r>0.5;
+            return any;
         }
         void main() {
             int angle=int(gl_LocalInvocationID.x),row=int(gl_WorkGroupID.y);

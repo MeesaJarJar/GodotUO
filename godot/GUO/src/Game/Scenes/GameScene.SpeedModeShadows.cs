@@ -133,7 +133,12 @@ internal partial class GameScene
                     WallFaces faces=data.IsWall ? WallFaces.For(o.Graphic) : default;
                     if(faces.Count==0) inputs.Grid.AddBlocker(o.X,o.Y,o.Z+data.Height,flags,data.Height,data.Name,foliage);
                     else {
-                        int maskCell=inputs.Grid.CellFor(o.Graphic);
+                        // PORT DEVIATION (GUO): only an actual opening transmits. A
+                        // plain wall's art has transparent panel seams and margins;
+                        // masking those let the polar fan shine through them as
+                        // radiating stripes when a lamp was pressed to the wall.
+                        bool aperture=data.IsWindow || data.IsDoor;
+                        int maskCell=aperture ? inputs.Grid.CellFor(o.Graphic) : -1;
                         inputs.Grid.AddEdge(o.X,o.Y,faces.First.AlongX,faces.First.Offset,o.Z+data.Height,o.Z,maskCell);
                         if(faces.Count>1) inputs.Grid.AddEdge(o.X,o.Y,faces.Second.AlongX,faces.Second.Offset,o.Z+data.Height,o.Z,maskCell);
                     }
