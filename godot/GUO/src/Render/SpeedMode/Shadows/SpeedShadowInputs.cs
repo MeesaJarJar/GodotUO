@@ -44,6 +44,8 @@ internal sealed class SpeedShadowInputs
     private LampShadowFrame _polar;
     private ProjectedShadowMaskRd _sun;
     private readonly ProjectedShadowMaskRd[] _mobile = new ProjectedShadowMaskRd[128];
+    private readonly StructuralLampDepthRd[] _lamp3d = new StructuralLampDepthRd[SpeedLightFrame.Max3dLamps];
+    private readonly int[] _selected = new int[128];
     private WindowLightPassRd _windows;
 
     internal readonly record struct Stamp(Texture2D Texture,Vector2 A,Vector2 B,Vector2 C,
@@ -64,21 +66,32 @@ internal sealed class SpeedShadowInputs
         _rayGate.Clear(); _rayMask=default;
         frame.LampShadowAtlas=frame.SunMask=default;
         frame.StructuralSunDepth=frame.StructuralSunParameters=default;
-        frame.StructuralLampDepth=frame.StructuralLampParameters=default;
+        frame.Lamp3dCount=0;
+        for(int i=0;i<frame.Lamp3dDepth.Length;i++) frame.Lamp3dDepth[i]=frame.Lamp3dParameters[i]=default;
         frame.PhysicalWorld=PhysicalWorld;
         frame.PhysicalShelter=null;
         for(int i=0;i<frame.Count;i++) { frame.Lights[i].ShadowRow=-1; frame.Lights[i].MobileShadow=default; }
-        if(Requested>0 && LampCount>0)
+        // PORT DEVIATION (GUO): 3D lamp shadows, one depth atlas per selected
+        // light; no polar atlas and no polar sampling are used.
+        if(Requested>0 && LampCount>0 && PhysicalWorld!=null)
         {
-            _polar??=new LampShadowFrame();
-            if(_polar.Render(rd,Grid,Lamps.AsSpan(0,LampCount),Viewer,Requested)) {
-                frame.LampShadowAtlas=_polar.Atlas;
-                for(int i=0;i<frame.Count;i++) {
-                    int row=_polar.RowForOffer(i); frame.Lights[i].ShadowRow=row;
-                    if(row>=0 && Mobile[row]?.Count>0) {
-                        _mobile[row]??=new ProjectedShadowMaskRd(rd,publish:false);
-                        frame.Lights[i].MobileShadow=Draw(_mobile[row],Mobile[row],frame.TargetSize,frame.ReceiverSurface);
-                    }
+            int count=PolarShadowGeometry.Select(Lamps.AsSpan(0,LampCount),Viewer,Requested,_selected);
+            for(int i=0;i<frame.Count;i++) frame.Lights[i].ShadowRow=-1;
+            for(int s=0;s<count && s<SpeedLightFrame.Max3dLamps;s++)
+            {
+                int offer=_selected[s];
+                var projection=PhysicalLampProjection.Create(PhysicalWorld,Lamps[offer],new N2(frame.Origin.X,frame.Origin.Y),offer);
+                _lamp3d[s]??=new StructuralLampDepthRd();
+                _lamp3d[s].Render(rd,PhysicalWorld,projection);
+                if(_lamp3d[s].DepthRid.IsValid) {
+                    frame.Lamp3dDepth[s]=_lamp3d[s].DepthRid;
+                    frame.Lamp3dParameters[s]=_lamp3d[s].ParametersRid;
+                    frame.Lights[offer].ShadowRow=s;
+                    frame.Lamp3dCount=s+1;
+                }
+                if(Mobile[s]?.Count>0) {
+                    _mobile[s]??=new ProjectedShadowMaskRd(rd,publish:false);
+                    frame.Lights[offer].MobileShadow=Draw(_mobile[s],Mobile[s],frame.TargetSize,frame.ReceiverSurface);
                 }
             }
         }
@@ -93,13 +106,7 @@ internal sealed class SpeedShadowInputs
             frame.StructuralSunParameters=StructuralSun.ParametersRid;
         }
         else { StructuralSun?.Dispose(); StructuralSun=null; }
-        if(Requested>0 && StructuralLampOffer>=0 && PhysicalWorld!=null) {
-            StructuralLamp??=new StructuralLampDepthRd();
-            StructuralLamp.Render(rd,PhysicalWorld,PhysicalLamp);
-            frame.StructuralLampDepth=StructuralLamp.DepthRid;
-            frame.StructuralLampParameters=StructuralLamp.ParametersRid;
-        }
-        else { StructuralLamp?.Dispose(); StructuralLamp=null; }
+
         if(ShelterEnabled && PhysicalWorld!=null) {
             Shelter??=new PhysicalShelterPassRd();
             Shelter.Render(rd,PhysicalWorld,frame.ReceiverSurface,frame.Origin,frame.TargetSize);
@@ -155,7 +162,7 @@ internal sealed class SpeedShadowInputs
         _polar?.Dispose(); _polar=null;
         _sun?.DisposeAll(); _sun=null;
         StructuralSun?.Dispose(); StructuralSun=null;
-        StructuralLamp?.Dispose(); StructuralLamp=null;
+        foreach(var l in _lamp3d) l?.Dispose();
         Shelter?.Dispose(); Shelter=null;
         for(int i=0;i<_mobile.Length;i++) { _mobile[i]?.DisposeAll(); _mobile[i]=null; }
         _windows?.Dispose(); _windows=null;

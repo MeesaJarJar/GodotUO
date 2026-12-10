@@ -39,7 +39,11 @@ internal sealed class SpeedLightFrame
     // PORT DEVIATION (GUO): the viewer's tile for the wall-between side test.
     internal Vector2 ViewerTile;
     internal Rid StructuralSunDepth,StructuralSunParameters;
-    internal Rid StructuralLampDepth,StructuralLampParameters;
+    // PORT DEVIATION (GUO): one 3D lamp depth atlas per shadow-casting light.
+    internal const int Max3dLamps=8;
+    internal readonly Rid[] Lamp3dDepth=new Rid[Max3dLamps];
+    internal readonly Rid[] Lamp3dParameters=new Rid[Max3dLamps];
+    internal int Lamp3dCount;
     internal Rid ReceiverSurface;
     internal PhysicalWorldSnapshot PhysicalWorld;
     internal Texture2D PhysicalShelter;

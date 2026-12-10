@@ -298,7 +298,7 @@ internal partial class GameScene
             frame.Batcher=batcher;
             frame.LampShadowAtlas=frame.SunMask=default;
             frame.StructuralSunDepth=frame.StructuralSunParameters=default; frame.PhysicalWorld=null;
-            frame.StructuralLampDepth=frame.StructuralLampParameters=default;
+            frame.Lamp3dCount=0;
             frame.ReceiverSurface=default;
             frame.PhysicalShelter=null; frame.WeatherShelterEnabled=false;
             frame.SunShadowStrength=0;
