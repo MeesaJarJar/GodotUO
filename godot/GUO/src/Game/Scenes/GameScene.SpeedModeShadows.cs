@@ -73,10 +73,13 @@ internal partial class GameScene
     private readonly record struct SpeedWindowSource(GameObject Obj, ushort Graphic, int X, int Y, int Z,
         bool Allowed, int Patch, int Patches, int Ray, int Rays);
 
-    // PORT DEVIATION (GUO, adapted from UOHD2D): shadow-caster origin lift in
-    // UO Z above the illumination point (Z+10). Kept modest so nearby stairs
-    // and steps do not receive an over-steep, harsh self-shadow.
-    private const int ShadowLiftZ = 12;
+    // PORT DEVIATION (GUO, adapted from UOHD2D): the depth atlas is captured from
+    // the light's real emitter height, the same +10 the shading pass uses. The
+    // old extra +12 put a held light's shadow camera above an interior storey
+    // (floor +10 +12 = +22, while the next floor is about +20), so the ceiling
+    // was the first thing the atlas saw and every room receiver tested behind
+    // it -- indoors went black while the same light worked outdoors.
+    private const int ShadowLiftZ = 0;
     private static long _physicalWorldIdentityCounter;
     private readonly ulong _physicalWorldIdentity=(ulong)System.Threading.Interlocked.Increment(ref _physicalWorldIdentityCounter);
     private ulong _physicalGeneration;
@@ -110,9 +113,10 @@ internal partial class GameScene
         inputs.Viewer=new N3(_world.Player.X,_world.Player.Y,_world.Player.Z);
         for(int i=0;i<frame.Count;i++) {
             var s=frame.Lights[i].Source;
-            // PORT DEVIATION (GUO, adapted from UOHD2D): lift the shadow-casting
-            // point above the illumination point (Z+10) so a top-down camera gets
-            // readable torch shadows instead of a person taller than the light.
+            // PORT DEVIATION (GUO): the depth atlas is captured from the flame
+            // itself (Z+10, the same point the shading pass uses). The old extra
+            // lift put a held light's camera above the room's next floor, so the
+            // ceiling was the first surface in the atlas and the room went black.
             inputs.Lamps[i]=new ShadowLamp(new N3(s.X+s.OffsetX+.5f,s.Y+s.OffsetY+.5f,s.Z+10+ShadowLiftZ),s.Radius,(uint)i);
         }
         ref var tiles=ref Client.Game.UO.FileManager.TileData.StaticData;

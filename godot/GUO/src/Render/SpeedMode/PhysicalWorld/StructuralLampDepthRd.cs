@@ -162,7 +162,8 @@ internal sealed class StructuralLampDepthRd : IDisposable
     {
         int count = 0;
         for (int i = 0; i < casters.Length; i++)
-            if (casters[i].Usable && (includeStatic || !casters[i].SunOnly)) count++;
+            if (casters[i].Usable && (includeStatic || !casters[i].SunOnly)
+                && !HoldsLamp(casters[i], p.Lamp.Position)) count++;
         _casterCount = count;
         if (count == 0) return;
         if (_casterTextures.Length < casters.Length) _casterTextures = new Rid[casters.Length];
@@ -176,7 +177,8 @@ internal sealed class StructuralLampDepthRd : IDisposable
         int index = _snapshotVertices * 2, slot = 0;
         foreach (ref readonly SpriteCaster caster in casters)
         {
-            if (!caster.Usable || (!includeStatic && caster.SunOnly)) continue;
+            if (!caster.Usable || (!includeStatic && caster.SunOnly)
+                || HoldsLamp(caster, p.Lamp.Position)) continue;
             Card(v, ref index, caster, p.Lamp.Position);
             _casterTextures[slot++] = caster.RdRid;
         }
@@ -184,6 +186,16 @@ internal sealed class StructuralLampDepthRd : IDisposable
         if (_rd.BufferUpdate(_vertices, (uint)(_snapshotVertices * VertexBytes), (uint)cardBytes,
                 _vertexUpload.AsSpan(_snapshotVertices * VertexBytes, cardBytes)) != Error.Ok)
             throw new InvalidOperationException("Structural lamp sprite caster upload failed.");
+    }
+
+    // PORT DEVIATION (GUO): the flame is carried at the holder's tile. The
+    // holder's own billboard would otherwise surround the light and cast a
+    // shadow in every direction, leaving the ground under a torch black. Sun
+    // shadows keep the body; only the lamp depth skips the holder's card.
+    private static bool HoldsLamp(in SpriteCaster c, N3 lamp)
+    {
+        float dx = c.Foot.X - lamp.X, dy = c.Foot.Y - lamp.Y;
+        return dx * dx + dy * dy < 0.81f;
     }
 
     private static void Card(Span<N4> v, ref int i, in SpriteCaster c, N3 lamp)
