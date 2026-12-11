@@ -104,6 +104,8 @@ internal partial class GameScene
         inputs.ShaftStrength=Math.Clamp(profile.AtmoShaftStrength,0,200)*0.01f;
         inputs.ShaftLength=Math.Clamp(profile.AtmoShaftLength,25,400)*0.01f;
         inputs.ShaftDecay=Math.Clamp(profile.AtmoShaftDecay,0,200)*0.01f;
+        // PORT DEVIATION (GUO): per-lamp scattering slider (Options: Light rays %).
+        inputs.LampRayStrength=Math.Clamp(profile.LightShafts,0,100)*0.01f;
         inputs.ShelterEnabled=frame.WeatherShelterEnabled=profile.SpeedModeWeather;
         inputs.Viewer=new N3(_world.Player.X,_world.Player.Y,_world.Player.Z);
         for(int i=0;i<frame.Count;i++) {

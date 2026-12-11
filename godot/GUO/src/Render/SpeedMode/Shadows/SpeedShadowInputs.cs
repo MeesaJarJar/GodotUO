@@ -25,6 +25,10 @@ internal sealed class SpeedShadowInputs
     internal readonly List<WindowRayPatch> Rays=new(WindowRayPatch.Limit);
     // PORT DEVIATION (GUO): native sprite silhouettes for the 3D depth passes.
     internal readonly List<SpriteCaster> Casters=new(512);
+    // PORT DEVIATION (GUO): additive 3D-marched scattering per lamp.
+    internal readonly List<LampRayPassRd.Ray> LampRays=new(8);
+    internal float LampRayStrength;
+    private LampRayPassRd _lampRays;
     private WindowRayPassRd _rays;
     private WindowRayGate _rayGate;
     private Rid _rayMask;
@@ -57,7 +61,7 @@ internal sealed class SpeedShadowInputs
 
     internal void Begin()
     {
-        Sun.Clear(); Windows.Clear(); Rays.Clear(); Casters.Clear();
+        Sun.Clear(); Windows.Clear(); Rays.Clear(); Casters.Clear(); LampRays.Clear();
         PhysicalWorld=null;
         PhysicalSun=default; StructuralLampOffer=-1;
         _generation++; _rayGate.Clear(); _rayMask=default;
@@ -96,6 +100,14 @@ internal sealed class SpeedShadowInputs
                     frame.Lights[offer].LampParams3d=_lamp3d[s].ParametersRid;
                     frame.Lights[offer].ShadowRow=s;
                     frame.Lamp3dCount=s+1;
+                    if(LampRayStrength>0.001f) {
+                        var rl=frame.Lights[offer]; var rs=rl.Source;
+                        LampRays.Add(new LampRayPassRd.Ray(rl.LampDepth3d,rl.LampParams3d,
+                            new Vector4(rl.PixelCentre.X-Math.Max(1f,rl.PixelRadius),rl.PixelCentre.Y-Math.Max(1f,rl.PixelRadius),
+                                2f*Math.Max(1f,rl.PixelRadius),2f*Math.Max(1f,rl.PixelRadius)),
+                            new Vector4(rs.Color.R,rs.Color.G,rs.Color.B,0),
+                            1f,Lamps[offer].Radius));
+                    }
                 }
 
             }
@@ -156,6 +168,10 @@ internal sealed class SpeedShadowInputs
                 throw new InvalidOperationException("Window receiver shafts failed: "+_rays.Failure);
         }
         _rayMask=default;
+        if(LampRays.Count>0) {
+            _lampRays??=new LampRayPassRd();
+            _lampRays.Draw(rd,framebuffer,surface,origin,size,CollectionsMarshal.AsSpan(LampRays),LampRayStrength);
+        }
         if(Windows.Count==0) return;
         _windows??=new WindowLightPassRd();
         _windows.Draw(rd,framebuffer,surface,new N2(origin.X,origin.Y),size.X,size.Y,CollectionsMarshal.AsSpan(Windows));
@@ -171,6 +187,7 @@ internal sealed class SpeedShadowInputs
         Shelter?.Dispose(); Shelter=null;
         _windows?.Dispose(); _windows=null;
         _rays?.Dispose(); _rays=null; _rayGate.Clear(); _rayMask=default;
+        _lampRays?.Dispose(); _lampRays=null; LampRays.Clear();
     }
 
     internal static Stamp Project(Texture2D texture,GUO.Compat.Rectangle uv,Vector2 position,

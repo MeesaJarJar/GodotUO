@@ -699,9 +699,14 @@ namespace GUO.Renderer.Lights
                 {
                     float px = (x0 + i + 0.5f) / f, py = (y0 + j + 0.5f) / f;
                     int tx = (int)MathF.Floor(px), ty = (int)MathF.Floor(py);
-                    _scratchVis[j * side + i] = Contains(tx, ty)
-                        ? Visible(srcX, srcY, lx, ly, s.Z, px, py)
-                        : 0f;
+                    // PORT DEVIATION (GUO): a torch pressed against or inside a
+                    // wall must still light its own feet. The local pool is never
+                    // blocked, or the whole light switches off when the owner steps
+                    // through a doorway.
+                    float fdx=px-(lx+0.5f), fdy=py-(ly+0.5f);
+                    _scratchVis[j * side + i] = !Contains(tx, ty) ? 0f
+                        : fdx*fdx+fdy*fdy<=2.25f ? 1f
+                        : Visible(srcX, srcY, lx, ly, s.Z, px, py);
                 }
             }
 

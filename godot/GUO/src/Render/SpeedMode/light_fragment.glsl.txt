@@ -417,7 +417,9 @@ void main() {
     else if(kind==1 || kind==6) {
         vec2 towards=pc.world_radius.xy-surface.xy;
         float reach=length(towards);
-        if(reach>0.0001) shadow_position.xy+=towards/reach*0.06;
+        // Owner test: normal-offset set to 0. The 512-per-face cursor-light
+        // atlas is the remaining acne control.
+        if(reach>0.0001) shadow_position.xy-=towards/reach*0.04;
     }
     float shadow=lamp_visible3d(shadow_position);
     // PORT DEVIATION (GUO, adapted from UOHD2D S2d): a light with a polar map
