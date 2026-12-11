@@ -251,6 +251,10 @@ internal sealed class StructuralSunDepthRd : IDisposable
 
     private Rid SpriteSet(Rid texture)
     {
+        // A few native draws carry a texture wrapper with no RD texture of its own;
+        // binding one makes the set creation fail and the whole light ticket with
+        // it. Skip that card rather than break every shadow.
+        if (!_rd.TextureIsValid(texture)) return default;
         if (_spriteSets.TryGetValue(texture, out Rid set) && _rd.UniformSetIsValid(set)) return set;
         using var uniform = new RDUniform { UniformType = RD.UniformType.SamplerWithTexture, Binding = 0 };
         uniform.AddId(_spriteSampler); uniform.AddId(texture);
@@ -378,7 +382,9 @@ internal sealed class StructuralSunDepthRd : IDisposable
             }
             for (int c = 0; c < _casterCount; c++)
             {
-                _rd.DrawListBindUniformSet(list, SpriteSet(_casterTextures[c]), 1);
+                Rid set = SpriteSet(_casterTextures[c]);
+                if (!set.IsValid) continue;
+                _rd.DrawListBindUniformSet(list, set, 1);
                 PushBase(list, _snapshotVertices + c * 6);
                 _rd.DrawListDraw(list, false, 6, 1);
             }
