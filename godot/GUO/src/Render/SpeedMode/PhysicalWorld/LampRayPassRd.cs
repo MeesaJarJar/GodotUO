@@ -16,7 +16,7 @@ internal sealed class LampRayPassRd : IDisposable
     /// <summary>One lamp: its screen centre, radius and per-lamp strength.</summary>
     internal readonly record struct Ray(Vector2 Centre, float Radius, float Strength);
 
-    private const int MaxLamps = 8;
+    internal const int MaxLamps = 8;
     private RD _rd;
     private Rid _shader, _pipeline, _sampler, _copy, _copySet, _lamps, _lampsSet;
     private Rid _boundLight;

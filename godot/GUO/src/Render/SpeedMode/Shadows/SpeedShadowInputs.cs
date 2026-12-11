@@ -54,6 +54,13 @@ internal sealed class SpeedShadowInputs
     private ProjectedShadowMaskRd _sun;
     private readonly StructuralLampDepthRd[] _lamp3d = new StructuralLampDepthRd[SpeedLightFrame.Max3dLamps];
     private readonly int[] _selected = new int[128];
+    // PORT DEVIATION (GUO): per-lamp atlas budget. The nearest lamps refresh
+    // every frame; each background lamp refreshes every ~background/8 frames.
+    // This is what makes 100 shadow-casting lamps affordable.
+    private const int LampAlwaysRefresh = 8, LampBackgroundRefresh = 8;
+    private const int LampBackgroundFaceResolution = 192;
+    private readonly ulong[] _lampIdentity = new ulong[SpeedLightFrame.Max3dLamps];
+    private int _lampBackgroundCursor;
     private WindowLightPassRd _windows;
 
     internal readonly record struct Stamp(Texture2D Texture,Vector2 A,Vector2 B,Vector2 C,
@@ -84,29 +91,59 @@ internal sealed class SpeedShadowInputs
         {
             int count=PolarShadowGeometry.Select(Lamps.AsSpan(0,LampCount),Viewer,Requested,_selected);
             for(int i=0;i<frame.Count;i++) frame.Lights[i].ShadowRow=-1;
+            // PORT DEVIATION (GUO): 100 lamps, bounded per-frame work. The
+            // nearest eight get a full-resolution atlas every frame (the held
+            // and cursor lights live here); the rest rotate eight at a time at
+            // 192 texels per face. Every selected light still owns a real 3D
+            // atlas and casts a real shadow -- the far ones update on a short
+            // round-robin delay instead of being dropped at an 8-lamp cap.
+            int always=Math.Min(count,LampAlwaysRefresh);
+            int background=count-always;
+            int refresh=Math.Min(LampBackgroundRefresh,background);
             for(int s=0;s<count && s<SpeedLightFrame.Max3dLamps;s++)
             {
                 int offer=_selected[s];
-                // PORT DEVIATION (GUO): a big lamp (the cursor light at range+ ) needs
-                // more shadow texels than 256 per face, or the flat floor shows depth
-                // quantisation bands. 384 below 8 tiles of radius, 512 above.
-                int faceRes=Lamps[offer].Radius>=8f ? 512 : 256;
-                var projection=PhysicalLampProjection.Create(PhysicalWorld,Lamps[offer],new N2(frame.Origin.X,frame.Origin.Y),offer,faceRes);
-                _lamp3d[s]??=new StructuralLampDepthRd();
-                _lamp3d[s].Render(rd,PhysicalWorld,projection,WallMask.Span,WallMaskVersion,
-                    CollectionsMarshal.AsSpan(Casters),false);
-                if(_lamp3d[s].DepthRid.IsValid) {
+                ShadowLamp lamp=Lamps[offer];
+                bool near=s<always;
+                bool rotate=false;
+                if(!near && background>0 && refresh>0)
+                {
+                    int slot=s-always;
+                    rotate=((slot-_lampBackgroundCursor+background)%background)<refresh;
+                }
+                ulong identity=LampIdentity(in lamp);
+                bool rendered=false;
+                if(near || rotate)
+                {
+                    // A big lamp (the cursor light at range+) needs more shadow
+                    // texels than 256 per face, or the flat floor shows depth
+                    // quantisation bands. Background lamps are small on screen.
+                    int faceRes=near?(lamp.Radius>=8f?512:256):LampBackgroundFaceResolution;
+                    var projection=PhysicalLampProjection.Create(PhysicalWorld,lamp,new N2(frame.Origin.X,frame.Origin.Y),offer,faceRes);
+                    _lamp3d[s]??=new StructuralLampDepthRd();
+                    _lamp3d[s].Render(rd,PhysicalWorld,projection,WallMask.Span,WallMaskVersion,
+                        CollectionsMarshal.AsSpan(Casters),false);
+                    _lampIdentity[s]=identity;
+                    rendered=true;
+                }
+                // A skipped slot may hold its previous lamp's atlas. Bind it
+                // only while the lamp is unchanged; an unrendered new lamp waits
+                // for its turn instead of wearing another light's shadow.
+                if(_lamp3d[s]!=null && _lamp3d[s].DepthRid.IsValid
+                    && (rendered || _lampIdentity[s]==identity))
+                {
                     frame.Lights[offer].LampDepth3d=_lamp3d[s].DepthRid;
                     frame.Lights[offer].LampParams3d=_lamp3d[s].ParametersRid;
                     frame.Lights[offer].ShadowRow=s;
-                    frame.Lamp3dCount=s+1;
-                    if(LampRayStrength>0.001f) {
-                        var rl=frame.Lights[offer]; var rs=rl.Source;
+                    if(s+1>frame.Lamp3dCount) frame.Lamp3dCount=s+1;
+                    if(LampRayStrength>0.001f && s<LampRayPassRd.MaxLamps) {
+                        var rl=frame.Lights[offer];
                         LampRays.Add(new LampRayPassRd.Ray(rl.PixelCentre,Math.Max(1f,rl.PixelRadius),1f));
                     }
                 }
-
             }
+            if(background>0 && refresh>0) _lampBackgroundCursor=(_lampBackgroundCursor+refresh)%background;
+            else _lampBackgroundCursor=0;
         }
         if(SunEnabled && Sun.Count>0) {
             _sun??=new ProjectedShadowMaskRd(rd,publish:false);
@@ -131,6 +168,18 @@ internal sealed class SpeedShadowInputs
         bool rayReady=SunEnabled && Rays.Count>0 && _rayMask.IsValid;
         _rayGate.Prepare(_generation,rayReady,frame.Origin,frame.TargetSize);
         if(!rayReady) { _rays?.Dispose(); _rays=null; }
+    }
+
+    // A slot's atlas belongs to one lamp. Identity is the lamp's 3D position
+    // and radius: stable for a static sconce, changing for the cursor or a
+    // carried light, so a skipped slot never binds another light's shadow.
+    private static ulong LampIdentity(in ShadowLamp lamp)
+    {
+        ulong h=(ulong)BitConverter.SingleToUInt32Bits(lamp.Position.X);
+        h=(h^(ulong)BitConverter.SingleToUInt32Bits(lamp.Position.Y))*1099511628211UL;
+        h=(h^(ulong)BitConverter.SingleToUInt32Bits(lamp.Position.Z))*1099511628211UL;
+        h=(h^(ulong)BitConverter.SingleToUInt32Bits(lamp.Radius))*1099511628211UL;
+        return h==0UL ? 1UL : h;
     }
 
     private static Rid Draw(ProjectedShadowMaskRd mask,List<Stamp> stamps,Vector2I size,Rid receiverSurface)

@@ -109,7 +109,7 @@ namespace GUO.Game.UI.Gumps
             _builder.Append($" sunShadows={profile?.SpeedModeSunShadows} ao={profile?.SpeedModeAmbientOcclusion}");
             _builder.Append($" shadows={GuoEffectPolicy.EnhancedShadowsProduced}\n");
             _builder.Append($" frame offers={frame.Offers} origin={frame.OriginX},{frame.OriginY} soften={frame.Soften}");
-            _builder.Append($" atlas={(frame.AtlasValid ? "yes" : "no")} seq={published.Sequence}");
+            _builder.Append($" atlas={(frame.AtlasValid ? "yes" : "no")} lamps3d={frame.Lamp3dCount} seq={published.Sequence}");
             _builder.Append($" target={(published.LightTarget != null ? "yes" : "no")} surface={(published.Surface != null ? "yes" : "no")}");
             _builder.Append($" amb={published.Ambient.X:0.00},{published.Ambient.Y:0.00},{published.Ambient.Z:0.00}\n");
             _builder.Append($"pass  draws={OrderedWorldDevice.SpeedLightDrawCalls} (+{_drawsPerSecond:0.0}/s)");

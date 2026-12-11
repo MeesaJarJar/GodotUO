@@ -43,7 +43,11 @@ internal sealed class SpeedLightFrame
     internal Rid SunMask;
     internal Rid StructuralSunDepth,StructuralSunParameters;
     // PORT DEVIATION (GUO): one 3D lamp depth atlas per shadow-casting light.
-    internal const int Max3dLamps=8;
+    // The count is the full offer cap (100), not 8. Each atlas is cached; the
+    // shadow pass refreshes the nearest lamps every frame and the rest on a
+    // round-robin budget, so 100 shadows do not mean 100 full depth passes per
+    // frame or 100 full-resolution atlases.
+    internal const int Max3dLamps=100;
     internal readonly Rid[] Lamp3dDepth=new Rid[Max3dLamps];
     internal readonly Rid[] Lamp3dParameters=new Rid[Max3dLamps];
     internal int Lamp3dCount;

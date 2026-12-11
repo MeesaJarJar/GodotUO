@@ -43,14 +43,14 @@ internal partial class GameScene
     internal int SpeedLightOfferCount=>_speedLights?.Count??0;
     // PORT DEVIATION (GUO): read-only snapshot for the -lightstats overlay.
     internal readonly record struct SpeedLightDebugInfo(int Offers,int OriginX,int OriginY,
-        float AmbR,float AmbG,float AmbB,float RoofShare,int Soften,bool AtlasValid);
+        float AmbR,float AmbG,float AmbB,float RoofShare,int Soften,bool AtlasValid,int Lamp3dCount);
     internal readonly record struct SpeedLightDebugEntry(int X,int Y,int Z,int Radius,float Energy,
         int ReachSide,int ReachScale,int ShadowRow,float PixelRadius);
     internal SpeedLightDebugInfo GetSpeedLightDebug()
     {
         SpeedLightFrame f=_speedLights;
         return f==null ? default : new(SpeedLightOfferCount,f.Origin.X,f.Origin.Y,
-            f.Ambient.X,f.Ambient.Y,f.Ambient.Z,f.RoofShare,f.Soften,f.Lamp3dCount>0);
+            f.Ambient.X,f.Ambient.Y,f.Ambient.Z,f.RoofShare,f.Soften,f.Lamp3dCount>0,f.Lamp3dCount);
     }
     internal void GetSpeedLightDebugEntries(List<SpeedLightDebugEntry> into)
     {
