@@ -205,23 +205,18 @@ internal sealed class LampRayPassRd : IDisposable
             if(kind==0) discard;
             vec3 from=surface.xyz;
             vec3 to=physical_lamp.lamp.xyz;
-            int steps=max(1,int(pc.args.y));
-            // Uniform density along the segment, eased so the beam brightens near
-            // the lamp and fades where the air is unlit.
-            float sum=0.0, weight=0.0;
-            for(int i=1;i<=steps;i++) {
-                float t=float(i)/float(steps+1);
-                float w=1.0-0.55*t;
-                sum+=lamp_visible(mix(from,to,t))*w;
-                weight+=w;
-            }
-            float haze=sum/max(0.0001,weight);
+            // The receiver's own visibility, exactly as the light pass tests it.
+            // A march toward the lamp needs the lamp's projection space; the
+            // receiver position is the one point both stages agree on.
+            vec2 dir=to.xy-from.xy;
+            float len=length(dir);
+            float vis=lamp_visible(from + vec3(len>0.0001?dir/len*0.05:vec2(0), 0.0));
             // The halo fades with the pixel's screen distance from the lamp, so
             // it always sits around the source regardless of world projection.
             vec2 centre=pc.box.xy+pc.box.zw*0.5;
             float dpx=length(gl_FragCoord.xy-centre)/max(1.0,pc.box.z*0.5);
             float falloff=clamp(1.0-dpx,0.0,1.0);
-            light=vec4(pc.colour.rgb*haze*falloff*falloff*pc.colour.w*0.25,0.0);
+            light=vec4(pc.colour.rgb*vis*falloff*falloff*pc.colour.w*0.6,0.0);
         }
         """;
 }
