@@ -409,6 +409,16 @@ void main() {
         float reach=length(towards);
         if(reach>0.0001) shadow_position.xy+=towards/reach*0.6;
     }
+    // PORT DEVIATION (GUO): a horizontal receiver lit from above puts the depth
+    // gradient of its own texel across the shadow test. On a large, close light
+    // (the cursor light) the receiver then reads "behind" its own texel and the
+    // floor shows contour bands. Standard normal-offset: query a little toward
+    // the light so a flat surface can never shadow itself.
+    else if(kind==1 || kind==6) {
+        vec2 towards=pc.world_radius.xy-surface.xy;
+        float reach=length(towards);
+        if(reach>0.0001) shadow_position.xy+=towards/reach*0.2;
+    }
     float shadow=lamp_visible3d(shadow_position);
     // PORT DEVIATION (GUO, adapted from UOHD2D S2d): a light with a polar map
     // draws the real wall edge itself, so the floor must not also take the hard

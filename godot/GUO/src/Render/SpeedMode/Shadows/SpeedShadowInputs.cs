@@ -83,7 +83,11 @@ internal sealed class SpeedShadowInputs
             for(int s=0;s<count && s<SpeedLightFrame.Max3dLamps;s++)
             {
                 int offer=_selected[s];
-                var projection=PhysicalLampProjection.Create(PhysicalWorld,Lamps[offer],new N2(frame.Origin.X,frame.Origin.Y),offer);
+                // PORT DEVIATION (GUO): a big lamp (the cursor light at range+ ) needs
+                // more shadow texels than 256 per face, or the flat floor shows depth
+                // quantisation bands. 384 below 8 tiles of radius, 512 above.
+                int faceRes=Lamps[offer].Radius>=8f ? 512 : 256;
+                var projection=PhysicalLampProjection.Create(PhysicalWorld,Lamps[offer],new N2(frame.Origin.X,frame.Origin.Y),offer,faceRes);
                 _lamp3d[s]??=new StructuralLampDepthRd();
                 _lamp3d[s].Render(rd,PhysicalWorld,projection,WallMask.Span,WallMaskVersion,
                     CollectionsMarshal.AsSpan(Casters),false);
