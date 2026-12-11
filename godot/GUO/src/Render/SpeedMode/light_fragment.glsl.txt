@@ -282,6 +282,12 @@ void main() {
     // by the 3D falloff (which already bounds the light's radius), the polar
     // shadow, and which side of its plane the source is on.
     if(verticalFace) visibility=1.0;
+    // PORT DEVIATION (GUO): a wall sprite is drawn with its face toward +Y
+    // (kind 2) or +X (kind 3); that is the side the camera sees. Light arriving
+    // from the opposite side is behind the art and must not light the face we
+    // can see -- a torch west of an east-facing wall leaves it dark.
+    if(kind==2 && lightAbs.y<wallPlaneCoord) visibility=0.0;
+    else if(kind==3 && lightAbs.x<wallPlaneCoord) visibility=0.0;
     // PORT DEVIATION (GUO): a face is dark when the wall stands between it and
     // the viewer -- the same side lights it, the far side does not. Ambience
     // still reaches it (the ambient pass returns earlier).
