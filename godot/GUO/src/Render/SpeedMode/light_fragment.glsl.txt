@@ -319,9 +319,14 @@ void main() {
     else if(curve==3) falloff=1.0-t*t;
     else if(curve==4) { float k=clamp((1.0-t)/0.4,0.0,1.0); falloff=k*k*(3.0-2.0*k); }
     else {
-        float f=t*32.0; int index=int(f);
-        int first=int(pc.screen_mode.z)*36;
-        falloff=mix(curves[first+index],curves[first+index+1],fract(f));
+        // PORT DEVIATION (GUO): custom curves are a 129-sample LUT (stride 132,
+        // 3 spare) instead of 33. The 32-segment table left visible derivative
+        // bands across a wide pool; smoothstep between samples keeps the slope
+        // continuous as well.
+        float f=t*128.0; int index=int(f);
+        int first=int(pc.screen_mode.z)*132;
+        float fr=fract(f); fr=fr*fr*(3.0-2.0*fr);
+        falloff=mix(curves[first+index],curves[first+index+1],fr);
     }
     float facing=1.0;
     float specular=0.0;

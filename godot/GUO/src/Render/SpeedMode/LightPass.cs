@@ -34,7 +34,7 @@ internal sealed partial class OrderedWorldDevice
     private Rid _speedBoundLampDepth,_speedBoundLampParameters;
     private readonly Dictionary<(Rid,Rid),Rid> _speedMobileSets=new();
     private Action _speedReleaseInputs;
-    private readonly float[] _speedCurves=new float[RealtimeLightEffects.FrameLightCap*36];
+    private readonly float[] _speedCurves=new float[RealtimeLightEffects.FrameLightCap*132];
     internal Texture2Drd SpeedLightTexture { get; }=new();
     internal bool SpeedLightReady { get; private set; }
     internal static long SpeedLightDrawCalls,SpeedReachUploads;
@@ -254,10 +254,10 @@ internal sealed partial class OrderedWorldDevice
                 shadows[i]=BindShadowInputsRT(frame,lampDepth3d,lampParams3d);
                 if(light.Source.CustomCurve is { Length:>1 } custom) {
                     customCurves=true;
-                    for(int j=0;j<33;j++) _speedCurves[i*36+j]=RealtimeLightProfiles.Evaluate(LightCurve.Custom,j/32f,custom);
+                    for(int j=0;j<129;j++) _speedCurves[i*132+j]=RealtimeLightProfiles.Evaluate(LightCurve.Custom,j/128f,custom);
                 }
             }
-            if(customCurves) Upload(_speedCurvesBuffer,MemoryMarshal.AsBytes(_speedCurves.AsSpan(0,frame.Count*36)),0);
+            if(customCurves) Upload(_speedCurvesBuffer,MemoryMarshal.AsBytes(_speedCurves.AsSpan(0,frame.Count*132)),0);
             // With no lights, a valid bound reach descriptor is still required by
             // the shared shader. Use the surface as an unused sampler in ambient mode.
             {
