@@ -43,6 +43,12 @@ float structural_sun(vec3 position,int packed) {
 // TryProject: six perspective faces packed in a 3x2 D32 atlas.
 float lamp_visible3d(vec3 position) {
     if(physical_lamp.domain.w<0.5) return 1.0;
+    // PORT DEVIATION (GUO): the light's own local pool is never occluded. A held
+    // candle pressed against a wall sits on the wall's plane, so every nearby
+    // receiver tests as "behind" that plane and the whole pool switched off one
+    // step before the wall. Same UO rule the structural status uses: the floor
+    // at your feet is always lit.
+    if(length(position.xy-physical_lamp.lamp.xy)<1.2) return 1.0;
     vec3 p=position-physical_lamp.lamp.xyz;
     p.z*=0.12856487;
     vec3 a=abs(p);
