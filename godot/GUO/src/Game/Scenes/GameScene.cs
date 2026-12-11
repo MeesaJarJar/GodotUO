@@ -504,13 +504,21 @@ namespace GUO.Game.Scenes
                     if (windows.ContainsKey(lightObject.Graphic)) return;
                     if (lightObject is Static or Multi && lightObject.Graphic < statics.Length
                         && IsWindowName(ref statics[lightObject.Graphic])) return;
-                    GameObject ownerTile = _world.Map.GetTile(obj.X, obj.Y);
-                    for (GameObject o = ownerTile; o != null; o = o.TNext)
+                    // PORT DEVIATION (GUO): this scan is for a lamp placed on a
+                    // window tile, never for a mobile's carried light. A player
+                    // standing beside a window wall has window statics on its
+                    // tile, and the scan was suppressing the torch entirely
+                    // (frame offers=0 one step from the window).
+                    if (obj is not Mobile && lightObject is not Mobile)
                     {
-                        if (o is Static or Multi && o.Graphic < statics.Length
-                            && (windows.ContainsKey(o.Graphic) || IsWindowName(ref statics[o.Graphic])))
+                        GameObject ownerTile = _world.Map.GetTile(obj.X, obj.Y);
+                        for (GameObject o = ownerTile; o != null; o = o.TNext)
                         {
-                            return;
+                            if (o is Static or Multi && o.Graphic < statics.Length
+                                && (windows.ContainsKey(o.Graphic) || IsWindowName(ref statics[o.Graphic])))
+                            {
+                                return;
+                            }
                         }
                     }
                 }
@@ -520,7 +528,12 @@ namespace GUO.Game.Scenes
             }
 
             bool canBeAdded = true;
-
+            // PORT DEVIATION (GUO): the "under a neighbouring wall" rule belongs to
+            // lights standing on the ground. A torch in a mobile's hand is not
+            // under the wall beside it; testing the +1/+1 tile suppressed the held
+            // light whenever a wall stood to the east (frame offers=0).
+            if (obj is not Mobile && lightObject is not Mobile)
+            {
             int testX = obj.X + 1;
             int testY = obj.Y + 1;
 
@@ -551,6 +564,7 @@ namespace GUO.Game.Scenes
                         break;
                     }
                 }
+            }
             }
 
             if (canBeAdded)

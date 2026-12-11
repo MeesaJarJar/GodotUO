@@ -216,8 +216,18 @@ namespace GUO.Game.Scenes
             // same continuous position as the mobile or moving effect sprite.
             float ox = (obj.Offset.X + obj.Offset.Y) / 44f;
             float oy = (obj.Offset.Y - obj.Offset.X) / 44f;
+            // PORT DEVIATION (GUO): a carried item keeps Z=0 (classic UO leaves the
+            // equipped item's Z untouched); using it put the light's source under
+            // the floor, so one step from a wall its rays were blocked by the
+            // ground/wall base and the whole pool switched off. A held light is at
+            // its carrier's Z.
+            int sourceZ = obj.Z;
+            if (obj is Item carried && carried.Container != 0
+                && _world.Mobiles.TryGetValue(carried.Container, out Mobile holder) && holder != null
+                && !holder.IsDestroyed)
+                sourceZ = holder.Z + (int)carried.Offset.Z;
             _rtSources[_rtSourceCount++] = new RealtimeLightField.Source(
-                obj.X, obj.Y, obj.Z, radius, color, ox, oy, curve, energy, custom, fadeKey);
+                obj.X, obj.Y, sourceZ, radius, color, ox, oy, curve, energy, custom, fadeKey);
 #if DEBUG
             ObserveAttributionLight(obj,"record-source-added",lightId:light.ID);
 #endif
