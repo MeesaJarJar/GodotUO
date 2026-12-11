@@ -983,7 +983,17 @@ namespace GUO.Game.Scenes
                 && _rtCursorHold.Target is GameObject hovered
                 && !ReferenceEquals(hovered, _world.Player))
             {
-                int cursorZ = Math.Clamp(profile.CursorLightHeight, 0, 64);
+                // PORT DEVIATION (GUO): Cursor light height is an offset ABOVE the
+                // hovered terrain, not an absolute Z. The profile value is the
+                // distance from the ground under the cursor to the flame.
+                int height = Math.Clamp(profile.CursorLightHeight, 0, 64);
+                // The hovered object stands on the terrain, so its own base Z is
+                // the height the cursor light is measured from; the field's ground
+                // is the fallback when there is no object.
+                int ground = hovered != null
+                    ? hovered.Z
+                    : _rtField?.GroundZ((int)MathF.Floor(px), (int)MathF.Floor(py)) ?? 0;
+                int cursorZ = ground + height;
                 RealtimeLightEffects.SetCursor(px, py, cursorZ, 3,
                     new Color(1f, 0.94f, 0.82f), LightCurve.E, 0.9f);
                 LightFrameTrace.CursorSource(true, px, py, cursorZ, 3, 0.9f);
