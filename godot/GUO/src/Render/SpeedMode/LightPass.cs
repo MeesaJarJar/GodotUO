@@ -312,7 +312,7 @@ internal sealed partial class OrderedWorldDevice
                 finally { _rd.DrawListEnd(); }
             }
             SpeedLightReady=true;
-            frame.RenderPatches?.Invoke(_rd,_speedLightFramebuffer,_surfaceColor,frame.Origin,Size);
+            frame.RenderPatches?.Invoke(_rd,_speedLightFramebuffer,_surfaceColor,_speedLight,frame.Origin,Size);
             _speedOutput=_speedLight;
             // Presentation and publication occur after optional soften, so no
             // consumer observes the unbounded intermediate HDR accumulator.

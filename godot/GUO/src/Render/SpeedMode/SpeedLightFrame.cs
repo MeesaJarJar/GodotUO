@@ -58,7 +58,7 @@ internal sealed class SpeedLightFrame
     internal System.Action<RenderingDevice,SpeedLightFrame> RenderInputs;
     internal System.Action ReleaseInputs;
     // Additive window patches run after the lamp list and before soften.
-    internal System.Action<RenderingDevice,Rid,Rid,Vector2I,Vector2I> RenderPatches;
+    internal System.Action<RenderingDevice,Rid,Rid,Rid,Vector2I,Vector2I> RenderPatches;
     internal UltimaBatcher2D Batcher;
     internal System.Action<UltimaBatcher2D,Texture2D,Vector4,Vector3> BindLightTarget;
     internal System.Action<UltimaBatcher2D> ClearLightTarget;

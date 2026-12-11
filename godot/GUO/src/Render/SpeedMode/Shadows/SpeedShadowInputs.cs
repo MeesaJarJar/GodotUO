@@ -15,7 +15,7 @@ namespace GUO.Renderer.SpeedMode.Shadows;
 internal sealed class SpeedShadowInputs
 {
     internal readonly Action<RenderingDevice,SpeedLightFrame> RenderCallback;
-    internal readonly Action<RenderingDevice,Rid,Rid,Vector2I,Vector2I> PatchCallback;
+    internal readonly Action<RenderingDevice,Rid,Rid,Rid,Vector2I,Vector2I> PatchCallback;
     internal readonly Action ReleaseCallback;
     internal SpeedShadowInputs() { RenderCallback=Render; PatchCallback=RenderWindows; ReleaseCallback=Release; }
     internal readonly WallShadowGrid Grid = new();
@@ -102,11 +102,7 @@ internal sealed class SpeedShadowInputs
                     frame.Lamp3dCount=s+1;
                     if(LampRayStrength>0.001f) {
                         var rl=frame.Lights[offer]; var rs=rl.Source;
-                        LampRays.Add(new LampRayPassRd.Ray(rl.LampDepth3d,rl.LampParams3d,
-                            new Vector4(rl.PixelCentre.X-Math.Max(1f,rl.PixelRadius),rl.PixelCentre.Y-Math.Max(1f,rl.PixelRadius),
-                                2f*Math.Max(1f,rl.PixelRadius),2f*Math.Max(1f,rl.PixelRadius)),
-                            new Vector4(rs.Color.R,rs.Color.G,rs.Color.B,0),
-                            1f,Lamps[offer].Radius));
+                        LampRays.Add(new LampRayPassRd.Ray(rl.PixelCentre,Math.Max(1f,rl.PixelRadius),1f));
                     }
                 }
 
@@ -146,7 +142,7 @@ internal sealed class SpeedShadowInputs
 
     private static string _lastWindowRayKey = string.Empty;
 
-    internal void RenderWindows(RenderingDevice rd,Rid framebuffer,Rid surface,Vector2I origin,Vector2I size)
+    internal void RenderWindows(RenderingDevice rd,Rid framebuffer,Rid surface,Rid lightTexture,Vector2I origin,Vector2I size)
     {
         // PORT DEVIATION (GUO): why god rays are (not) drawn, once per change.
         {
@@ -170,7 +166,7 @@ internal sealed class SpeedShadowInputs
         _rayMask=default;
         if(LampRays.Count>0) {
             _lampRays??=new LampRayPassRd();
-            _lampRays.Draw(rd,framebuffer,surface,origin,size,CollectionsMarshal.AsSpan(LampRays),LampRayStrength);
+            _lampRays.Draw(rd,framebuffer,lightTexture,size,CollectionsMarshal.AsSpan(LampRays),LampRayStrength);
         }
         if(Windows.Count==0) return;
         _windows??=new WindowLightPassRd();

@@ -44,11 +44,11 @@ public partial class WindowRayProbe : Node
         gate.Prepare(0,true,origin,size);
         typeof(SpeedShadowInputs).GetField("_rayGate",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(inputs,gate);
         bool rejected=false;
-        try { inputs.RenderWindows(null,default,default,origin,size); }
+        try { inputs.RenderWindows(null,default,default,default,origin,size); }
         catch(InvalidOperationException) { rejected=true; }
         finally { inputs.Release(); }
         Check(rejected,"callback failure reaches core transaction fallback");
-        inputs.RenderWindows(null,default,default,origin,size); // retired ticket is a no-op
+        inputs.RenderWindows(null,default,default,default,origin,size); // retired ticket is a no-op
         if(gpu) Gpu(patch);
         GD.Print($"[window-ray-probe] PASS backend={(gpu?"gpu":"contract")} receiver=covered-floor-low-only stale=reject failure=reject off-diff={(gpu?"0":"not-rendered")} cap=16 steps=8 buffer<=4096 resources<=6");
     }
